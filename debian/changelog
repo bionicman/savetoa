@@ -1,3 +1,26 @@
+savetoa (0.1.0-23) unstable; urgency=medium
+
+  * Verify external tablespace archives in an isolated temporary tree, require
+    exact tablespace-map/archive agreement, and extend restore smoke coverage.
+  * Remove the verification tree before packaging and document peak work-space
+    requirements.
+
+ -- Vadim Rybalko <vadim@bionicman.name>  Wed, 28 Oct 2026 20:55:00 +0000
+
+savetoa (0.1.0-22) unstable; urgency=medium
+
+  * Accept PostgreSQL's leading-dot pg_wal directory entries in the dedicated
+    safe base-backup verification extractor.
+
+ -- Vadim Rybalko <vadim@bionicman.name>  Wed, 28 Oct 2026 19:29:00 +0000
+
+savetoa (0.1.0-21) unstable; urgency=medium
+
+  * Verify PostgreSQL tar base backups through a safely extracted temporary
+    tree supported by pg_verifybackup 17 and newer.
+
+ -- Vadim Rybalko <vadim@bionicman.name>  Wed, 28 Oct 2026 19:15:00 +0000
+
 savetoa (0.1.0-20) unstable; urgency=medium
 
   * Add single-database MariaDB logical dump capture and restore smoke.

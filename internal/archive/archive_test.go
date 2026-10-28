@@ -122,6 +122,81 @@ func TestExtractTarMaterializesFilesIntoNewTarget(t *testing.T) {
 	}
 }
 
+func TestExtractPostgreSQLTarAcceptsSingleRelativeDotPrefix(t *testing.T) {
+	var buffer bytes.Buffer
+	tape := tar.NewWriter(&buffer)
+	if err := tape.WriteHeader(&tar.Header{Name: "./pg_wal/archive_status/", Typeflag: tar.TypeDir, Mode: 0o700}); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("18\n")
+	if err := tape.WriteHeader(&tar.Header{Name: "./PG_VERSION", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(data))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tape.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := tape.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ordinary := filepath.Join(t.TempDir(), "ordinary")
+	if err := ExtractTar(context.Background(), bytes.NewReader(buffer.Bytes()), ordinary); err == nil {
+		t.Fatal("ordinary extraction accepted a non-canonical relative-dot path")
+	}
+	postgres := filepath.Join(t.TempDir(), "postgres")
+	if err := ExtractPostgreSQLTar(context.Background(), bytes.NewReader(buffer.Bytes()), postgres); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(postgres, "pg_wal", "archive_status")); err != nil || !info.IsDir() {
+		t.Fatalf("PostgreSQL archive directory was not extracted: info=%v err=%v", info, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(postgres, "PG_VERSION")); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("PostgreSQL archive file = %q, error = %v", got, err)
+	}
+}
+
+func TestExtractPostgreSQLTarRejectsUnsafeRelativeDotPaths(t *testing.T) {
+	for _, name := range []string{"./../escape", "././double"} {
+		t.Run(name, func(t *testing.T) {
+			archive := tarWithHeaders(t, &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o600})
+			target := filepath.Join(t.TempDir(), "restore")
+			if err := ExtractPostgreSQLTar(context.Background(), bytes.NewReader(archive), target); err == nil {
+				t.Fatal("unsafe PostgreSQL archive path was accepted")
+			}
+			if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("partial extraction remains: %v", err)
+			}
+		})
+	}
+}
+
+func TestExtractPostgreSQLTarRejectsDuplicateNormalizedPath(t *testing.T) {
+	archive := tarWithHeaders(t,
+		&tar.Header{Name: "global", Typeflag: tar.TypeDir, Mode: 0o700},
+		&tar.Header{Name: "./global/", Typeflag: tar.TypeDir, Mode: 0o700},
+	)
+	target := filepath.Join(t.TempDir(), "restore")
+	if err := ExtractPostgreSQLTar(context.Background(), bytes.NewReader(archive), target); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("duplicate normalized path error = %v", err)
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial extraction remains: %v", err)
+	}
+}
+
+func TestExtractPostgreSQLTarCancellationRemovesPartialTarget(t *testing.T) {
+	archive := tarWithHeaders(t, &tar.Header{Name: "global", Typeflag: tar.TypeDir, Mode: 0o700})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	target := filepath.Join(t.TempDir(), "restore")
+	if err := ExtractPostgreSQLTar(ctx, bytes.NewReader(archive), target); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled extraction error = %v", err)
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial extraction remains: %v", err)
+	}
+}
+
 func TestExtractTarPreservesExecutableModeTimeAndSafeSymlink(t *testing.T) {
 	var buffer bytes.Buffer
 	writer := tar.NewWriter(&buffer)
@@ -230,4 +305,24 @@ func readTar(t *testing.T, input io.Reader) map[string][]byte {
 		}
 		result[header.Name] = data
 	}
+}
+
+func tarWithHeaders(t *testing.T, headers ...*tar.Header) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := tar.NewWriter(&buffer)
+	for _, header := range headers {
+		if err := writer.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if header.Size > 0 {
+			if _, err := writer.Write(make([]byte, header.Size)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
 }

@@ -50,3 +50,8 @@ Semantic Versioning after its first stable release.
 ### Changed
 
 - Set Go 1.27.1 as the project toolchain and update Go modules and CI actions.
+
+### Fixed
+
+- Verify PostgreSQL tar-format base backups with PostgreSQL 17 and newer,
+  including backups with external tablespaces.

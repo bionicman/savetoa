@@ -2,6 +2,7 @@
 package postgresql
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	archivepkg "github.com/bionicman/savetoa/internal/archive"
 	"github.com/bionicman/savetoa/internal/config"
 )
 
@@ -216,6 +218,7 @@ func captureCommand(ctx context.Context, target config.Target, directory string)
 
 func (ProcessRunner) Verify(ctx context.Context, target config.Target, directory string) error {
 	var command *exec.Cmd
+	verificationWork := ""
 	if target.Driver == "postgresql-base" {
 		version, err := (ProcessRunner{}).Version(ctx, "pg_basebackup")
 		if err != nil {
@@ -225,18 +228,170 @@ func (ProcessRunner) Verify(ctx context.Context, target config.Target, directory
 		if err != nil || major < 17 || major > 99 {
 			return errors.New("unsupported PostgreSQL verifier version")
 		}
-		command = verificationCommand(ctx, target, directory, major)
+		verifyDirectory, work, err := prepareBaseVerificationTree(ctx, directory)
+		if err != nil {
+			return err
+		}
+		verificationWork = work
+		command = verificationCommand(ctx, target, verifyDirectory, filepath.Join(directory, "backup_manifest"), major)
 	} else {
-		command = verificationCommand(ctx, target, directory, 0)
+		command = verificationCommand(ctx, target, directory, "", 0)
 	}
 	command.Stdout, command.Stderr = io.Discard, io.Discard
-	return command.Run()
+	runErr := command.Run()
+	if verificationWork != "" {
+		if err := os.RemoveAll(verificationWork); err != nil {
+			return errors.New("remove PostgreSQL verification tree")
+		}
+	}
+	return runErr
 }
 
-func verificationCommand(ctx context.Context, target config.Target, directory string, major int) *exec.Cmd {
+func prepareBaseVerificationTree(ctx context.Context, backupDirectory string) (string, string, error) {
+	work, err := os.MkdirTemp(filepath.Dir(backupDirectory), ".postgresql-verify-")
+	if err != nil {
+		return "", "", errors.New("create PostgreSQL verification work directory")
+	}
+	fail := func(message string) (string, string, error) {
+		if err := os.RemoveAll(work); err != nil {
+			return "", "", errors.New(message + "; remove PostgreSQL verification tree")
+		}
+		return "", "", errors.New(message)
+	}
+	if err := os.Chmod(work, 0o700); err != nil {
+		return fail("protect PostgreSQL verification work directory")
+	}
+	dataDirectory := filepath.Join(work, "data")
+	base, err := os.Open(filepath.Join(backupDirectory, "base.tar"))
+	if err != nil {
+		return fail("open PostgreSQL base archive")
+	}
+	extractErr := archivepkg.ExtractPostgreSQLTar(ctx, base, dataDirectory)
+	closeErr := base.Close()
+	if extractErr != nil {
+		return fail("extract PostgreSQL base archive for verification")
+	}
+	if closeErr != nil {
+		return fail("close PostgreSQL base archive")
+	}
+	oids, err := readTablespaceOIDs(filepath.Join(dataDirectory, "tablespace_map"))
+	if err != nil {
+		return fail("read PostgreSQL tablespace map")
+	}
+	if err := validateTablespaceArchives(backupDirectory, oids); err != nil {
+		return fail("validate PostgreSQL tablespace archives")
+	}
+	if len(oids) == 0 {
+		return dataDirectory, work, nil
+	}
+	tablespacesDirectory := filepath.Join(work, "tablespaces")
+	if err := os.Mkdir(tablespacesDirectory, 0o700); err != nil {
+		return fail("create PostgreSQL tablespace verification directory")
+	}
+	dataRoot, err := os.OpenRoot(dataDirectory)
+	if err != nil {
+		return fail("open PostgreSQL verification data directory")
+	}
+	defer dataRoot.Close()
+	info, err := dataRoot.Lstat("pg_tblspc")
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fail("inspect PostgreSQL tablespace link directory")
+	}
+	for _, oid := range oids {
+		archive, err := os.Open(filepath.Join(backupDirectory, oid+".tar"))
+		if err != nil {
+			return fail("open PostgreSQL tablespace archive")
+		}
+		target := filepath.Join(tablespacesDirectory, oid)
+		extractErr := archivepkg.ExtractPostgreSQLTar(ctx, archive, target)
+		closeErr := archive.Close()
+		if extractErr != nil {
+			return fail("extract PostgreSQL tablespace archive for verification")
+		}
+		if closeErr != nil {
+			return fail("close PostgreSQL tablespace archive")
+		}
+		if err := dataRoot.Symlink(filepath.Join("..", "..", "tablespaces", oid), filepath.Join("pg_tblspc", oid)); err != nil {
+			return fail("link PostgreSQL tablespace for verification")
+		}
+	}
+	return dataDirectory, work, nil
+}
+
+func readTablespaceOIDs(mapPath string) ([]string, error) {
+	file, err := os.Open(mapPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 4096), 4096)
+	seen := make(map[string]struct{})
+	var oids []string
+	for scanner.Scan() {
+		line := scanner.Text()
+		separator := strings.IndexByte(line, ' ')
+		if separator <= 0 || separator == len(line)-1 || strings.ContainsRune(line, '\x00') {
+			return nil, errors.New("invalid PostgreSQL tablespace map")
+		}
+		oid := line[:separator]
+		value, err := strconv.ParseUint(oid, 10, 32)
+		if err != nil || value == 0 || strconv.FormatUint(value, 10) != oid {
+			return nil, errors.New("invalid PostgreSQL tablespace OID")
+		}
+		if _, exists := seen[oid]; exists {
+			return nil, errors.New("duplicate PostgreSQL tablespace OID")
+		}
+		seen[oid] = struct{}{}
+		oids = append(oids, oid)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return oids, nil
+}
+
+func validateTablespaceArchives(backupDirectory string, oids []string) error {
+	expected := make(map[string]struct{}, len(oids))
+	for _, oid := range oids {
+		expected[oid+".tar"] = struct{}{}
+	}
+	entries, err := os.ReadDir(backupDirectory)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".tar") || name == "base.tar" || name == "pg_wal.tar" {
+			continue
+		}
+		oid := strings.TrimSuffix(name, ".tar")
+		value, parseErr := strconv.ParseUint(oid, 10, 32)
+		if parseErr != nil || value == 0 || strconv.FormatUint(value, 10) != oid {
+			return errors.New("unexpected PostgreSQL tar archive")
+		}
+		if _, ok := expected[name]; !ok {
+			return errors.New("unexpected PostgreSQL tablespace archive")
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return errors.New("invalid PostgreSQL tablespace archive")
+		}
+		delete(expected, name)
+	}
+	if len(expected) != 0 {
+		return errors.New("missing PostgreSQL tablespace archive")
+	}
+	return nil
+}
+
+func verificationCommand(ctx context.Context, target config.Target, directory, manifestPath string, major int) *exec.Cmd {
 	var command *exec.Cmd
 	if target.Driver == "postgresql-base" {
-		command = exec.CommandContext(ctx, fmt.Sprintf("/usr/lib/postgresql/%d/bin/pg_verifybackup", major), "--format=tar", "--no-parse-wal", directory)
+		command = exec.CommandContext(ctx, fmt.Sprintf("/usr/lib/postgresql/%d/bin/pg_verifybackup", major), "--manifest-path="+manifestPath, "--no-parse-wal", directory)
 	} else {
 		command = exec.CommandContext(ctx, executable("pg_restore"), "--file=/dev/null", filepath.Join(directory, "database.dump"))
 	}

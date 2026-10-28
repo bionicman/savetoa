@@ -30,6 +30,17 @@ type entryMetadata struct {
 // ExtractTar materializes a trusted-by-checksum but structurally untrusted tar
 // stream into a newly created explicit destination.
 func ExtractTar(ctx context.Context, input io.Reader, targetPath string) error {
+	return extractTar(ctx, input, targetPath, false)
+}
+
+// ExtractPostgreSQLTar materializes a pg_basebackup tar stream. PostgreSQL
+// emits a small number of otherwise canonical entries with a leading "./";
+// ordinary restore archives continue to reject that non-canonical spelling.
+func ExtractPostgreSQLTar(ctx context.Context, input io.Reader, targetPath string) error {
+	return extractTar(ctx, input, targetPath, true)
+}
+
+func extractTar(ctx context.Context, input io.Reader, targetPath string, allowRelativeDotPrefix bool) error {
 	if ctx == nil {
 		return errors.New("context is required")
 	}
@@ -87,7 +98,7 @@ func ExtractTar(ctx context.Context, input io.Reader, targetPath string) error {
 		if err != nil {
 			return fmt.Errorf("read tar header: %w", err)
 		}
-		name, err := safeArchivePath(header.Name)
+		name, err := safeArchivePath(header.Name, allowRelativeDotPrefix)
 		if err != nil {
 			return err
 		}
@@ -222,9 +233,12 @@ func ExtractTar(ctx context.Context, input io.Reader, targetPath string) error {
 	return nil
 }
 
-func safeArchivePath(name string) (string, error) {
+func safeArchivePath(name string, allowRelativeDotPrefix bool) (string, error) {
 	if name == "" || len(name) > maxArchivePath || strings.Contains(name, "\\") || strings.HasPrefix(name, "/") {
 		return "", errors.New("archive contains an unsafe path")
+	}
+	if allowRelativeDotPrefix && strings.HasPrefix(name, "./") {
+		name = strings.TrimPrefix(name, "./")
 	}
 	clean := path.Clean(name)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || clean != strings.TrimSuffix(name, "/") {

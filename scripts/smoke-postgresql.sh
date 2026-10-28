@@ -12,13 +12,16 @@ base_restore="${network}-base-restore"
 dump_restore="${network}-dump-restore"
 standby_volume="${network}-standby-data"
 restore_volume="${network}-restore-data"
+primary_tablespace_volume="${network}-primary-tablespace"
+standby_tablespace_volume="${network}-standby-tablespace"
+restore_tablespace_volume="${network}-restore-tablespace"
 
 cleanup() {
   local container volume attempt
   for container in "$dump_restore" "$base_restore" "$standby" "$primary"; do
     docker stop "$container" >/dev/null 2>&1 || true
   done
-  for volume in "$restore_volume" "$standby_volume"; do
+  for volume in "$restore_tablespace_volume" "$standby_tablespace_volume" "$primary_tablespace_volume" "$restore_volume" "$standby_volume"; do
     docker volume inspect "$volume" >/dev/null 2>&1 || continue
     for ((attempt = 0; attempt < 5; attempt++)); do
       docker volume rm "$volume" >/dev/null 2>&1 && break
@@ -124,28 +127,45 @@ groups: {}
 YAML
 
 docker network create "$network" >/dev/null
+docker volume create "$primary_tablespace_volume" >/dev/null
 docker run --rm --detach --name "$primary" --network "$network" \
+  --mount "type=volume,src=${primary_tablespace_volume},dst=/tablespace" \
   --env POSTGRES_HOST_AUTH_METHOD=trust postgres:18 >/dev/null
 wait_for_recovery_state "$primary" f
+docker exec "$primary" mkdir -p /tablespace/app
+docker exec "$primary" chown postgres:postgres /tablespace/app
 docker exec "$primary" psql --host=127.0.0.1 --username=postgres --dbname=postgres \
   --command='CREATE DATABASE appdb' >/dev/null
 docker exec "$primary" psql --host=127.0.0.1 --username=postgres --dbname=appdb \
   --command="CREATE TABLE smoke_marker (id integer PRIMARY KEY, value text NOT NULL); INSERT INTO smoke_marker VALUES (1, 'physical-and-logical-smoke');" >/dev/null
+docker exec "$primary" psql --host=127.0.0.1 --username=postgres --dbname=appdb \
+  --command="CREATE TABLESPACE smoke_ts LOCATION '/tablespace/app'" >/dev/null
+docker exec "$primary" psql --host=127.0.0.1 --username=postgres --dbname=appdb \
+  --command="CREATE TABLE tablespace_marker (id integer PRIMARY KEY, value text NOT NULL) TABLESPACE smoke_ts; INSERT INTO tablespace_marker VALUES (1, 'external-tablespace-smoke');" >/dev/null
 docker exec --user postgres "$primary" /bin/sh -ec \
   'printf "host replication postgres all trust\n" >> "$PGDATA/pg_hba.conf"; pg_ctl -D "$PGDATA" reload' >/dev/null
 
 docker volume create "$standby_volume" >/dev/null
+docker volume create "$standby_tablespace_volume" >/dev/null
+docker run --rm \
+  --mount "type=volume,src=${standby_tablespace_volume},dst=/standby-tablespace" \
+  postgres:18 /bin/sh -ec 'mkdir -p /standby-tablespace/app; chown postgres:postgres /standby-tablespace/app'
 docker run --rm --user postgres --network "$network" \
   --mount "type=volume,src=${standby_volume},dst=/var/lib/postgresql" \
+  --mount "type=volume,src=${standby_tablespace_volume},dst=/standby-tablespace" \
   postgres:18 pg_basebackup --host="$primary" --username=postgres \
     --pgdata=/var/lib/postgresql/18/docker --format=plain --wal-method=stream \
-    --checkpoint=fast --write-recovery-conf --no-password
+    --checkpoint=fast --write-recovery-conf --no-password \
+    --tablespace-mapping=/tablespace/app=/standby-tablespace/app
 docker run --rm --detach --name "$standby" --network "$network" \
   --mount "type=volume,src=${standby_volume},dst=/var/lib/postgresql" \
+  --mount "type=volume,src=${standby_tablespace_volume},dst=/standby-tablespace" \
   postgres:18 >/dev/null
 wait_for_recovery_state "$standby" t
 standby_row="$(docker exec "$standby" psql --host=127.0.0.1 --username=postgres --dbname=appdb --tuples-only --no-align --command='SELECT value FROM smoke_marker WHERE id = 1')"
 [[ "$standby_row" == physical-and-logical-smoke ]]
+standby_tablespace_row="$(docker exec "$standby" psql --host=127.0.0.1 --username=postgres --dbname=appdb --tuples-only --no-align --command='SELECT value FROM tablespace_marker WHERE id = 1')"
+[[ "$standby_tablespace_row" == external-tablespace-smoke ]]
 
 primary_doctor_output="$(run_savetoa "$primary" doctor cluster 2>&1)" && {
   printf 'Physical doctor unexpectedly accepted the primary\n' >&2
@@ -163,25 +183,41 @@ run_savetoa "$standby" restore --source-root /smoke/destination --target-dir /sm
 run_savetoa "$primary" restore --source-root /smoke/destination --target-dir /smoke/dump-materialized "$dump_id"
 
 docker volume create "$restore_volume" >/dev/null
+docker volume create "$restore_tablespace_volume" >/dev/null
+docker run --rm \
+  --mount "type=volume,src=${restore_tablespace_volume},dst=/standby-tablespace" \
+  postgres:18 /bin/sh -ec 'mkdir -p /standby-tablespace/app; chown postgres:postgres /standby-tablespace/app'
+tablespace_archive="$(find "$smoke_root/base-materialized" -maxdepth 1 -type f -name '[0-9]*.tar' -print -quit)"
+if [[ -z "$tablespace_archive" ]]; then
+  printf 'Materialized physical backup has no tablespace archive\n' >&2
+  exit 1
+fi
+tablespace_archive="$(basename "$tablespace_archive")"
+tablespace_oid="${tablespace_archive%.tar}"
 docker run --rm --user postgres \
   --mount "type=bind,src=${smoke_root}/base-materialized,dst=/backup,readonly" \
   --mount "type=volume,src=${restore_volume},dst=/var/lib/postgresql" \
+  --mount "type=volume,src=${restore_tablespace_volume},dst=/standby-tablespace" \
+  --env "TABLESPACE_ARCHIVE=${tablespace_archive}" --env "TABLESPACE_OID=${tablespace_oid}" \
   --entrypoint /bin/sh postgres:18 -ec \
-    'mkdir -p "$PGDATA"; tar -xf /backup/base.tar -C "$PGDATA"; tar -xf /backup/pg_wal.tar -C "$PGDATA/pg_wal"; rm -f "$PGDATA/standby.signal" "$PGDATA/recovery.signal"'
+    'mkdir -p "$PGDATA"; tar -xf /backup/base.tar -C "$PGDATA"; tar -xf /backup/pg_wal.tar -C "$PGDATA/pg_wal"; tar -xf "/backup/$TABLESPACE_ARCHIVE" -C /standby-tablespace/app; ln -s /standby-tablespace/app "$PGDATA/pg_tblspc/$TABLESPACE_OID"; rm -f "$PGDATA/standby.signal" "$PGDATA/recovery.signal"'
 docker run --rm --detach --name "$base_restore" --network none \
   --mount "type=volume,src=${restore_volume},dst=/var/lib/postgresql" \
+  --mount "type=volume,src=${restore_tablespace_volume},dst=/standby-tablespace" \
   postgres:18 -c listen_addresses=127.0.0.1 >/dev/null
 wait_for_recovery_state "$base_restore" f
 base_row="$(docker exec "$base_restore" psql --host=127.0.0.1 --username=postgres --dbname=appdb --tuples-only --no-align --command='SELECT value FROM smoke_marker WHERE id = 1')"
 [[ "$base_row" == physical-and-logical-smoke ]]
+base_tablespace_row="$(docker exec "$base_restore" psql --host=127.0.0.1 --username=postgres --dbname=appdb --tuples-only --no-align --command='SELECT value FROM tablespace_marker WHERE id = 1')"
+[[ "$base_tablespace_row" == external-tablespace-smoke ]]
 
 docker run --rm --detach --name "$dump_restore" --network none \
   --env POSTGRES_HOST_AUTH_METHOD=trust --env POSTGRES_DB=appdb postgres:18 >/dev/null
 wait_for_recovery_state "$dump_restore" f
 docker cp "$smoke_root/dump-materialized/database.dump" "$dump_restore:/tmp/database.dump"
 docker exec "$dump_restore" pg_restore --host=127.0.0.1 --username=postgres \
-  --dbname=appdb --exit-on-error --no-owner /tmp/database.dump
+  --dbname=appdb --exit-on-error --no-owner --no-tablespaces /tmp/database.dump
 dump_row="$(docker exec "$dump_restore" psql --host=127.0.0.1 --username=postgres --dbname=appdb --tuples-only --no-align --command='SELECT value FROM smoke_marker WHERE id = 1')"
 [[ "$dump_row" == physical-and-logical-smoke ]]
 
-printf 'PostgreSQL physical standby and logical dump smoke passed\n'
+printf 'PostgreSQL physical standby with external tablespace and logical dump smoke passed\n'

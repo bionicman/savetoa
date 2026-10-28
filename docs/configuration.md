@@ -222,7 +222,12 @@ source:
 `postgresql-base` captures the entire cluster from a standby using
 `pg_basebackup --format=tar --wal-method=stream`. Its native tar files,
 including tablespaces and streamed WAL, are nested in the SaveToA payload.
-`pg_verifybackup` checks the backup manifest and file contents before delivery.
+SaveToA safely extracts the native `base.tar` and any external tablespace tar
+files into a private work tree, recreates temporary `pg_tblspc` links there,
+and uses `pg_verifybackup` to check the backup manifest and file contents before
+delivery. The verification tree is removed before the payload is packaged.
+Allow temporary free space for the native tar capture, an extracted verification
+copy of the cluster, and the encrypted spool object at the same time.
 Because PostgreSQL cannot parse WAL in tar-format verification, this check is
 not a substitute for a disposable test restore. This mode does not accept a
 database name, and fails if the source is a primary. The source needs a
