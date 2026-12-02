@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
+	"github.com/bionicman/savetoa/internal/agecrypto"
+	"github.com/bionicman/savetoa/internal/capturestate"
 	"github.com/bionicman/savetoa/internal/config"
 	"github.com/bionicman/savetoa/internal/hook"
 	"github.com/bionicman/savetoa/internal/localstore"
@@ -27,6 +30,7 @@ import (
 	sqlite3driver "github.com/bionicman/savetoa/internal/sqlite3"
 	statuspkg "github.com/bionicman/savetoa/internal/status"
 	"github.com/bionicman/savetoa/internal/tardriver"
+	"github.com/bionicman/savetoa/internal/targetlock"
 )
 
 func TestHelpIsSuccessful(t *testing.T) {
@@ -841,8 +845,32 @@ type cliTarRunner struct {
 
 func (runner cliTarRunner) Version(context.Context) (string, error) { return "1.35", nil }
 
-func (runner cliTarRunner) Create(context.Context, []string) (io.ReadCloser, error) {
-	return io.NopCloser(bytes.NewReader(runner.payload)), nil
+func (runner cliTarRunner) Create(_ context.Context, root string, paths []string, _ *tardriver.FileMetadata) (io.ReadCloser, error) {
+	if runner.payload != nil {
+		return io.NopCloser(bytes.NewReader(runner.payload)), nil
+	}
+	if len(paths) != 1 {
+		return nil, errors.New("test tar runner requires one path")
+	}
+	data, err := os.ReadFile(filepath.Join(root, strings.TrimPrefix(paths[0], string(filepath.Separator))))
+	if err != nil {
+		return nil, err
+	}
+	var payload bytes.Buffer
+	writer := tar.NewWriter(&payload)
+	if err := writer.WriteHeader(&tar.Header{
+		Name: strings.TrimPrefix(paths[0], string(filepath.Separator)), Typeflag: tar.TypeReg,
+		Mode: 0o600, Size: int64(len(data)),
+	}); err != nil {
+		return nil, err
+	}
+	if _, err := writer.Write(data); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(payload.Bytes())), nil
 }
 
 func TestExecuteTarRunStagesDeliversAndMaterializesPaths(t *testing.T) {
@@ -871,10 +899,11 @@ func TestExecuteTarRunStagesDeliversAndMaterializesPaths(t *testing.T) {
 		Destinations: map[string]config.Destination{"local": {Driver: "local", Path: destination}},
 	}
 	capturer := tardriver.NewCapturerWithRunner(cliTarRunner{payload: payload.Bytes()})
-	set, err := executeTarRun(context.Background(), "test", "production-acme", target, paths, capturer)
+	outcome, err := executeTarRun(context.Background(), "test", "production-acme", target, paths, capturer)
 	if err != nil {
 		t.Fatal(err)
 	}
+	set := outcome.Set
 	if set.Manifest.CaptureDriver != "tar" || set.Manifest.Tool.Name != "tar" || set.Manifest.Artifact.Filename != "payload.tar.zst" {
 		t.Fatalf("manifest = %#v", set.Manifest)
 	}
@@ -888,6 +917,246 @@ func TestExecuteTarRunStagesDeliversAndMaterializesPaths(t *testing.T) {
 	if err != nil || string(restored) != string(data) {
 		t.Fatalf("materialized tar file = %q, error=%v", restored, err)
 	}
+}
+
+func TestExecuteTarRunSkipsOnlyLastSuccessfullyDeliveredContent(t *testing.T) {
+	root := canonicalTestPath(t, t.TempDir())
+	paths := contentAwareTarPaths(t, root)
+	destination := makeDirectory(t, root, "destination")
+	source := filepath.Join(root, "journal.log")
+	if err := os.WriteFile(source, []byte("entry-A"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := contentAwareTarTarget(source, destination)
+
+	first, err := executeTarRun(context.Background(), "test", "journal", target, paths, tardriver.NewCapturerWithRunner(cliTarRunner{}))
+	if err != nil || first.Set == nil {
+		t.Fatalf("first run outcome=%#v error=%v", first, err)
+	}
+	firstState := loadCaptureState(t, paths.state, "journal")
+	time.Sleep(time.Millisecond)
+	second, err := executeTarRun(context.Background(), "test", "journal", target, paths, tardriver.NewCapturerWithRunner(cliTarRunner{}))
+	if err != nil || !second.Unchanged || second.BackupID != first.Set.Manifest.BackupID {
+		t.Fatalf("identical run outcome=%#v error=%v", second, err)
+	}
+	secondState := loadCaptureState(t, paths.state, "journal")
+	if !secondState.LastBackupAt.Equal(firstState.LastBackupAt) || !secondState.LastCheckedAt.After(firstState.LastCheckedAt) {
+		t.Fatalf("state timestamps did not separate check from backup: first=%#v second=%#v", firstState, secondState)
+	}
+
+	info, err := os.Stat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	touched := info.ModTime().Add(time.Hour)
+	if err := os.Chtimes(source, touched, touched); err != nil {
+		t.Fatal(err)
+	}
+	third, err := executeTarRun(context.Background(), "test", "journal", target, paths, tardriver.NewCapturerWithRunner(cliTarRunner{}))
+	if err != nil || !third.Unchanged {
+		t.Fatalf("mtime-only run outcome=%#v error=%v", third, err)
+	}
+	if sets := listCompletedSets(t, destination, "test", "journal"); len(sets) != 1 {
+		t.Fatalf("unchanged checks published destination sets=%d want=1", len(sets))
+	}
+	if sets := listCompletedSets(t, paths.spool, "test", "journal"); len(sets) != 1 {
+		t.Fatalf("unchanged checks published spool sets=%d want=1", len(sets))
+	}
+
+	if err := os.WriteFile(source, []byte("entry-B"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(source, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	fourth, err := executeTarRun(context.Background(), "test", "journal", target, paths, tardriver.NewCapturerWithRunner(cliTarRunner{}))
+	if err != nil || fourth.Set == nil {
+		t.Fatalf("byte-change run outcome=%#v error=%v", fourth, err)
+	}
+	if err := os.WriteFile(source, []byte("entry-A"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(source, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	fifth, err := executeTarRun(context.Background(), "test", "journal", target, paths, tardriver.NewCapturerWithRunner(cliTarRunner{}))
+	if err != nil || fifth.Set == nil {
+		t.Fatalf("A-B-A run outcome=%#v error=%v", fifth, err)
+	}
+	if sets := listCompletedSets(t, destination, "test", "journal"); len(sets) != 3 {
+		t.Fatalf("completed sets=%d want=3", len(sets))
+	}
+
+	restoreRoot := filepath.Join(root, "restore-content-aware")
+	if _, err := restore.Materialize(context.Background(), restore.Options{
+		SourceRoot: destination, BackupID: fifth.Set.Manifest.BackupID, TargetDir: restoreRoot,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restoredPath := filepath.Join(restoreRoot, strings.TrimPrefix(source, string(filepath.Separator)))
+	if data, err := os.ReadFile(restoredPath); err != nil || string(data) != "entry-A" {
+		t.Fatalf("restored bytes=%q error=%v", data, err)
+	}
+
+	secondDestination := makeDirectory(t, root, "second-destination")
+	target.Destinations["second"] = config.Destination{Driver: "local", Path: secondDestination}
+	changedConfig, err := executeTarRun(context.Background(), "test", "journal", target, paths, tardriver.NewCapturerWithRunner(cliTarRunner{}))
+	if err != nil || changedConfig.Set == nil || changedConfig.Unchanged {
+		t.Fatalf("destination-change outcome=%#v error=%v", changedConfig, err)
+	}
+}
+
+func TestExecuteTarRunDoesNotAdvanceStateAfterDeliveryFailure(t *testing.T) {
+	root := canonicalTestPath(t, t.TempDir())
+	paths := contentAwareTarPaths(t, root)
+	source := filepath.Join(root, "journal.log")
+	if err := os.WriteFile(source, []byte("durable only after all destinations"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	good := makeDirectory(t, root, "good")
+	broken := makeDirectory(t, root, "broken")
+	if err := os.WriteFile(filepath.Join(broken, "test"), []byte("blocks environment directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := contentAwareTarTarget(source, good)
+	target.Destinations = map[string]config.Destination{
+		"a-good":   {Driver: "local", Path: good},
+		"z-broken": {Driver: "local", Path: broken},
+	}
+	if outcome, err := executeTarRun(context.Background(), "test", "journal", target, paths, tardriver.NewCapturerWithRunner(cliTarRunner{})); err == nil {
+		t.Fatalf("failed delivery outcome=%#v error=nil", outcome)
+	}
+	if sets := listCompletedSets(t, good, "test", "journal"); len(sets) != 1 {
+		t.Fatalf("first destination sets=%d want=1 before later delivery failure", len(sets))
+	}
+	if _, err := os.Stat(filepath.Join(paths.state, "journal.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state advanced after failed delivery: %v", err)
+	}
+	if err := os.Remove(filepath.Join(broken, "test")); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := executeTarRun(context.Background(), "test", "journal", target, paths, tardriver.NewCapturerWithRunner(cliTarRunner{})); err != nil || outcome.Set == nil || outcome.Unchanged {
+		t.Fatalf("delivery retry outcome=%#v error=%v", outcome, err)
+	}
+	_ = loadCaptureState(t, paths.state, "journal")
+	if sets := listCompletedSets(t, good, "test", "journal"); len(sets) != 2 {
+		t.Fatalf("retry did not recapture current content: sets=%d want=2", len(sets))
+	}
+}
+
+func TestExecuteTarRunCanSkipBusyTargetImmediately(t *testing.T) {
+	root := canonicalTestPath(t, t.TempDir())
+	paths := contentAwareTarPaths(t, root)
+	destination := filepath.Join(root, "destination-not-opened")
+	source := filepath.Join(root, "journal.log")
+	if err := os.WriteFile(source, []byte("entry"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := contentAwareTarTarget(source, destination)
+	target.Capture.SkipIfLocked = true
+	manager, err := targetlock.New(paths.locks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	lock, err := manager.Acquire(context.Background(), "journal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+
+	started := time.Now()
+	outcome, err := executeTarRun(context.Background(), "test", "journal", target, paths, tardriver.NewCapturerWithRunner(cliTarRunner{}))
+	if err != nil || !outcome.Locked || time.Since(started) > time.Second {
+		t.Fatalf("busy outcome=%#v elapsed=%s error=%v", outcome, time.Since(started), err)
+	}
+	if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("busy run touched destination: %v", err)
+	}
+}
+
+func TestTarConfigurationFingerprintChangesWithRecipient(t *testing.T) {
+	target := contentAwareTarTarget("/var/lib/example/journal.log", "/var/backups/example")
+	identityA, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identityB, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encryptorA, err := agecrypto.ParseRecipients(strings.NewReader(identityA.Recipient().String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encryptorB, err := agecrypto.ParseRecipients(strings.NewReader(identityB.Recipient().String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprintA, err := tarConfigurationSHA256(target, encryptorA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprintB, err := tarConfigurationSHA256(target, encryptorB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fingerprintA == fingerprintB {
+		t.Fatal("recipient rotation did not change content-aware configuration fingerprint")
+	}
+}
+
+func contentAwareTarPaths(t *testing.T, root string) runPaths {
+	t.Helper()
+	return runPaths{
+		work: makeDirectory(t, root, "work"), spool: makeDirectory(t, root, "spool"),
+		locks: makeDirectory(t, root, "locks"), state: makeDirectory(t, root, "state"),
+	}
+}
+
+func contentAwareTarTarget(source, destination string) config.Target {
+	return config.Target{
+		Driver: "tar", Source: config.MariaDBSource{Paths: []string{source}},
+		Capture:      config.MariaDBCapture{SkipUnchanged: true},
+		Destinations: map[string]config.Destination{"local": {Driver: "local", Path: destination}},
+	}
+}
+
+func loadCaptureState(t *testing.T, root, target string) *capturestate.State {
+	t.Helper()
+	store, err := capturestate.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	state, err := store.Load(target)
+	if err != nil || state == nil {
+		t.Fatalf("load capture state=%#v error=%v", state, err)
+	}
+	return state
+}
+
+func listCompletedSets(t *testing.T, root, environment, target string) []localstore.Set {
+	t.Helper()
+	store, err := localstore.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	sets, err := store.ListCompleted(environment, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sets
+}
+
+func canonicalTestPath(t *testing.T, path string) string {
+	t.Helper()
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return canonical
 }
 
 func makeDirectory(t *testing.T, parent, name string) string {

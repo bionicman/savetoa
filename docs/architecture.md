@@ -124,6 +124,15 @@ names are relative to `/`. The completed uncompressed tar is staged in the
 private work directory before the common zstd, age, spool, and destination
 pipeline begins.
 
+An opt-in single-regular-file mode snapshots and hashes the same source bytes
+before packaging. Under the target lock it compares that digest and a
+non-secret destination/transformation fingerprint with the last fully
+delivered state. An unchanged check creates no backup-set objects. State is
+atomically advanced only after every destination succeeds, so a failed fan-out
+cannot be mistaken for an unchanged source on the next run. The snapshot keeps
+the original absolute path as its logical archive member and is removed after
+the run.
+
 SQLite capture opens one explicit database through the native `/usr/bin/sqlite3`
 CLI in read-only, no-follow mode. It runs a fixed `PRAGMA quick_check` before
 capture, uses the CLI's online backup command to create `database.sqlite3` in a
@@ -211,6 +220,9 @@ Daily buckets use UTC calendar dates, weekly buckets use ISO weeks, and monthly
 buckets use UTC calendar months. The newest completed set in each configured
 bucket is retained; the union of daily, weekly, and monthly selections wins.
 Each repository is planned independently because delivery history may differ.
+An optional sliding `keep_within` window additionally retains every set by
+completion time within the window; its selection is unioned with GFS, and the
+newest completed set is always protected even after the window expires.
 
 Deletion removes the completion marker first and then only the payload and
 manifest named by the revalidated set. A crash or remote error can therefore

@@ -51,12 +51,56 @@ func TestBuildRejectsUnsafeInput(t *testing.T) {
 	}
 }
 
+func TestBuildKeepsSlidingWindowBoundaryAndNewestOlderSet(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	candidates := []Candidate{
+		candidate("inside", "2026-12-02T11:59:59Z"),
+		candidate("boundary", "2026-12-01T12:00:00Z"),
+		candidate("outside", "2026-12-01T11:59:59Z"),
+	}
+	plan, err := BuildAt(candidates, config.Retention{KeepWithin: "24h"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ids(plan.Keep), []string{"inside", "boundary"}; !slices.Equal(got, want) {
+		t.Fatalf("kept IDs=%#v want=%#v", got, want)
+	}
+	if got, want := ids(plan.Prune), []string{"outside"}; !slices.Equal(got, want) {
+		t.Fatalf("pruned IDs=%#v want=%#v", got, want)
+	}
+
+	old := candidate("last-success", "2026-11-30T12:00:00Z")
+	plan, err = BuildAt([]Candidate{old}, config.Retention{KeepWithin: "24h"}, now)
+	if err != nil || len(plan.Keep) != 1 || len(plan.Prune) != 0 {
+		t.Fatalf("old last-success plan=%#v error=%v", plan, err)
+	}
+}
+
+func TestBuildUnionsSlidingWindowAndGFS(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	candidates := []Candidate{
+		candidate("recent", "2026-12-02T11:00:00Z"),
+		candidate("same-day", "2026-12-02T10:00:00Z"),
+		candidate("gfs-day", "2026-11-30T12:00:00Z"),
+	}
+	plan, err := BuildAt(candidates, config.Retention{KeepWithin: "24h", KeepDaily: 2}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ids(plan.Keep), []string{"recent", "same-day", "gfs-day"}; !slices.Equal(got, want) {
+		t.Fatalf("kept IDs=%#v want=%#v", got, want)
+	}
+}
+
 func candidate(id, timestamp string) Candidate {
 	started, err := time.Parse(time.RFC3339, timestamp)
 	if err != nil {
 		panic(err)
 	}
-	return Candidate{BackupID: id, RelativePath: "test/example/2026/01/01/" + id, StartedAt: started}
+	return Candidate{
+		BackupID: id, RelativePath: "test/example/2026/01/01/" + id,
+		StartedAt: started.Add(-time.Minute), CompletedAt: started,
+	}
 }
 
 func ids(candidates []Candidate) []string {

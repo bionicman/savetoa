@@ -30,6 +30,9 @@ Semantic Versioning after its first stable release.
   common pipeline, and load verification in a disposable local redis-server.
 - GNU tar capture of explicit filesystem paths through the common compression,
   encryption, spool, and destination pipeline, with safe symlink restoration.
+- Content-aware single-file tar polling with delivery-committed state,
+  nonblocking target locks, sliding-window retention, and non-overlapping
+  systemd 255 and calendar timer templates.
 - Consistent SQLite online-backup capture with pre- and post-capture integrity
   checks through the common artifact pipeline.
 - Separate PostgreSQL standby base-backup and single-database dump capture

@@ -4,5 +4,6 @@ d /etc/savetoa/maintenance-credentials.d 0750 root savetoa -
 d /var/lib/savetoa 0750 savetoa savetoa -
 d /var/lib/savetoa/work 0750 savetoa savetoa -
 d /var/lib/savetoa/spool 0770 savetoa savetoa -
+d /var/lib/savetoa/state 0750 savetoa savetoa -
 d /var/backups/savetoa 0770 savetoa savetoa -
 d /run/savetoa 0770 savetoa savetoa -

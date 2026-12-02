@@ -47,6 +47,9 @@ an upstream project gains capabilities that alter the comparison.
   client-side encryption is enabled.
 - Local filesystems and S3-compatible storage are both first-class
   destinations.
+- Content-aware polling compares plaintext source bytes, not timestamps,
+  compressed output, or randomized ciphertext. Its state advances only after
+  full fan-out so an availability failure cannot suppress the next backup.
 
 ## Encryption and permissions
 

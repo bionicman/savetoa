@@ -31,6 +31,9 @@ using temporary Docker PostgreSQL 18 instances.
 materialization, and disposable restore using a temporary Docker MariaDB.
 Tar targets archive explicit filesystem paths with fixed GNU tar arguments;
 compression and encryption remain common transforms rather than tar options.
+Single-file tar targets can opt into byte-aware polling, immediate busy-lock
+skips, and sliding-window retention without producing sets for unchanged
+checks.
 `doctor` performs the corresponding topology, lag, persistence, and
 tool-version gates without capturing data. `restore` verifies a completed local set and safely materializes
 its tar, zstd, and age layers into a new explicit directory without activating
@@ -38,7 +41,9 @@ a service. Failed S3 delivery can be retried from the durable spool by backup
 ID without capturing or encrypting again. `fetch` verifies a completed S3 set
 and atomically imports it into the durable spool for local restore. `prune`
 applies UTC daily, ISO-weekly, and monthly retention independently to the
-spool and every destination, using separate remote maintenance credentials.
+spool and every destination, using separate remote maintenance credentials;
+an optional sliding window is unioned with those GFS levels and always protects
+the newest completed set.
 `list` inventories completed sets across the spool and configured destinations;
 `status` additionally returns a monitoring-friendly exit code for missing,
 incomplete, stale, or clock-skewed latest sets. Both support deterministic JSON.
@@ -101,7 +106,7 @@ The repository contains conventional debhelper packaging:
 
 ```console
 dpkg-buildpackage -us -uc -b
-lintian ../savetoa_*.changes
+lintian --profile debian ../savetoa_*.changes
 ```
 
 The package installs the binary as `/usr/bin/savetoa`, reads configuration
@@ -109,6 +114,10 @@ from `/etc/savetoa/config.yml`, and provides systemd template units. It creates
 unprivileged `savetoa` and `savetoa-maintenance` system accounts and persistent
 state below `/var/lib/savetoa`. A successful backup unit triggers its matching
 prune unit; a target without retention configured is a successful no-op.
+Separate disabled intraday and hourly-prune templates support frequent
+single-file polling without pruning after every unchanged check. The default
+intraday timer is compatible with systemd 255; a calendar-aligned template is
+also provided for newer systemd with `DeferReactivation`.
 
 Template units are deliberately not enabled by package installation. A
 configuration-management consumer supplies targets, credentials, permissions,

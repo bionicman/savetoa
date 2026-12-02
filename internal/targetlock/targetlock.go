@@ -70,6 +70,33 @@ func (manager *Manager) Acquire(ctx context.Context, target string) (*Lock, erro
 	return &Lock{file: file}, nil
 }
 
+// TryAcquire takes a target lock without waiting. A busy target is reported as
+// acquired=false and is not an error.
+func (manager *Manager) TryAcquire(ctx context.Context, target string) (*Lock, bool, error) {
+	if ctx == nil {
+		return nil, false, errors.New("context is required")
+	}
+	if !targetPattern.MatchString(target) {
+		return nil, false, fmt.Errorf("target %q must match %s", target, targetPattern.String())
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, fmt.Errorf("acquire target lock: %w", err)
+	}
+	file, err := manager.openLockFile(target + ".lock")
+	if err != nil {
+		return nil, false, err
+	}
+	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if err == nil {
+		return &Lock{file: file}, true, nil
+	}
+	_ = file.Close()
+	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+		return nil, false, nil
+	}
+	return nil, false, fmt.Errorf("acquire target lock %q: %w", target, err)
+}
+
 func (manager *Manager) openLockFile(filename string) (*os.File, error) {
 	file, err := manager.root.OpenFile(filename, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o660)
 	if err == nil {

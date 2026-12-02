@@ -3,6 +3,10 @@ packaging/config.yml etc/savetoa/
 packaging/config.example.yml usr/share/doc/savetoa/examples/
 packaging/systemd/savetoa@.service usr/lib/systemd/system/
 packaging/systemd/savetoa@.timer usr/lib/systemd/system/
+packaging/systemd/savetoa-intraday@.service usr/lib/systemd/system/
+packaging/systemd/savetoa-intraday@.timer usr/lib/systemd/system/
+packaging/systemd/savetoa-intraday-calendar@.timer usr/lib/systemd/system/
 packaging/systemd/savetoa-prune@.service usr/lib/systemd/system/
+packaging/systemd/savetoa-prune@.timer usr/lib/systemd/system/
 packaging/systemd/savetoa-status@.service usr/lib/systemd/system/
 packaging/systemd/savetoa-status@.timer usr/lib/systemd/system/

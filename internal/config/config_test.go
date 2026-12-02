@@ -164,6 +164,27 @@ targets:
 groups: {}
 `
 
+const validContentAwareTarConfig = `
+config_version: 1
+environment: example
+targets:
+  journal:
+    driver: tar
+    source:
+      paths:
+        - /var/lib/example/journal.log
+    capture:
+      skip_unchanged: true
+      skip_if_locked: true
+    destinations:
+      local:
+        driver: local
+        path: /var/backups/savetoa
+    retention:
+      keep_within: 24h
+groups: {}
+`
+
 const validSQLite3Config = `
 config_version: 1
 environment: example
@@ -337,6 +358,29 @@ func TestTarConfigurationFailsClosed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Parse([]byte(input)); err == nil {
 				t.Fatal("Parse(unsafe tar) succeeded")
+			}
+		})
+	}
+}
+
+func TestContentAwareTarConfigurationAndRetention(t *testing.T) {
+	parsed, err := Parse([]byte(validContentAwareTarConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := parsed.Targets["journal"]
+	if !target.Capture.SkipUnchanged || !target.Capture.SkipIfLocked || target.Retention == nil || target.Retention.KeepWithin != "24h" {
+		t.Fatalf("content-aware tar target=%#v", target)
+	}
+	tests := map[string]string{
+		"multiple sources": strings.Replace(validContentAwareTarConfig, "        - /var/lib/example/journal.log\n", "        - /var/lib/example/journal.log\n        - /var/lib/example/other.log\n", 1),
+		"invalid window":   strings.Replace(validContentAwareTarConfig, "keep_within: 24h", "keep_within: never", 1),
+		"foreign option":   strings.Replace(validSQLite3Config, "    compression:\n", "    capture:\n      skip_unchanged: true\n    compression:\n", 1),
+	}
+	for name, input := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse([]byte(input)); err == nil {
+				t.Fatal("unsafe content-aware configuration was accepted")
 			}
 		})
 	}

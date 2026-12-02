@@ -1,3 +1,10 @@
+savetoa (0.1.0-24) unstable; urgency=medium
+
+  * Add opt-in content-aware polling for single-file tar backups.
+  * Add sliding-window retention and separate intraday backup and prune timers.
+
+ -- Vadim Rybalko <vadim@bionicman.name>  Wed, 02 Dec 2026 00:47:54 -0000
+
 savetoa (0.1.0-23) unstable; urgency=medium
 
   * Verify external tablespace archives in an isolated temporary tree, require

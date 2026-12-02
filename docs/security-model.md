@@ -65,6 +65,11 @@ Tar targets have no credentials or configurable command arguments. SaveToA
 invokes `/usr/bin/tar` directly with a minimal fixed environment and an option
 terminator. It rejects symlinked roots, overlapping roots, special files, and
 links whose resolved target falls outside all configured roots before capture.
+Content-aware single-file targets copy through an already-open regular file
+into a private mode-`0600` snapshot and reject source replacement or observable
+size/mtime changes during that copy. Their state contains only hashes,
+timestamps, and a backup ID; it is published atomically under the same target
+lock and only after all destinations have accepted the set.
 
 SQLite targets likewise have no credentials or configurable commands. The
 source is one canonical absolute regular file whose path may not traverse a
@@ -128,3 +133,5 @@ set immediately before modifying it. Marker-first deletion makes any
 interrupted cleanup invisible to restore and future retention. S3 upload and
 maintenance credential paths must be distinct. S3 versioning and Object Lock
 may provide an additional immutability layer when the provider supports them.
+Sliding-window retention always protects the newest valid completed set and
+never treats an incomplete set as that recovery anchor.

@@ -114,10 +114,11 @@ success is reported.
 .RI [ --spool-root " root" ]
 .I target
 .br
-Apply the configured UTC daily, ISO-weekly, and monthly retention policy to
+Apply the configured sliding-window, UTC daily, ISO-weekly, and monthly retention policy to
 the durable spool and every target destination. Every repository is validated
 and planned before deletion begins. Incomplete sets are ignored; an invalid
-completed set aborts planning. Deletion removes the completion marker first.
+completed set aborts planning. The newest completed set is protected when a
+sliding window is configured. Deletion removes the completion marker first.
 .TP
 .BI doctor " target"
 Validate a target and its dependencies without capturing data.

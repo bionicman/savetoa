@@ -1,0 +1,14 @@
+[Unit]
+Description=Schedule frequent SaveToA backup target %i (calendar mode)
+Documentation=https://github.com/bionicman/savetoa
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=0
+AccuracySec=1s
+Persistent=false
+DeferReactivation=yes
+Unit=savetoa-intraday@%i.service
+
+[Install]
+WantedBy=timers.target

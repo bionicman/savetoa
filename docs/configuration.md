@@ -272,7 +272,7 @@ both completed formats into disposable PostgreSQL instances before comparing
 test data. It does not connect to deployment databases.
 
 Tar targets require 1 to 128 clean, absolute, non-root paths and do not accept
-credentials or capture options:
+credentials. Ordinary tar targets do not need capture options:
 
 ```yaml
 driver: tar
@@ -301,6 +301,38 @@ absolute paths, traversal, unsafe links, special files, duplicate entries, and
 an existing destination. It preserves executable bits and modification times;
 when invoked as root it also restores numeric ownership. zstd compression and
 age encryption remain common transforms outside the tar driver.
+
+A tar target containing exactly one regular file may opt into content-aware
+polling:
+
+```yaml
+driver: tar
+source:
+  paths:
+    - /var/lib/example/journal.log
+capture:
+  skip_unchanged: true
+  skip_if_locked: true
+retention:
+  keep_within: 24h
+destinations:
+  local:
+    driver: local
+    path: /var/backups/savetoa
+```
+
+`skip_unchanged` hashes the source bytes while copying them to a private stable
+snapshot. A match with the last fully delivered set reports `unchanged` and
+does not create a tar, manifest, completion marker, or upload. Changes to file
+bytes create a set even when `mtime` is preserved; `mtime` changes alone do
+not. Missing, unreadable, symlinked, non-regular, or concurrently unstable
+sources fail the run. The state records separate last-check and last-backup
+times below `/var/lib/savetoa/state` and advances atomically only after every
+destination acknowledges the set. Destination configuration or `age`
+recipient rotation changes the comparison scope and forces a new set.
+`skip_if_locked` makes a competing run a successful immediate skip instead of
+waiting for the target lock. Both options are rejected by other drivers, and
+`skip_unchanged` is rejected for multi-path tar targets.
 
 Config v1 currently accepts `zstd` compression and `age` recipient-file
 encryption. Local destinations require a clean absolute path other than `/`.
@@ -342,8 +374,12 @@ one X25519 `age1...` recipient per line; blank lines and `#` comments are
 allowed. Private identities, SSH recipients, and plugin recipients fail
 closed.
 
-Retention is optional. When present, its daily, weekly, and monthly counts
-must be non-negative and at least one completed backup must be retained.
+Retention is optional. Daily, weekly, and monthly counts must be non-negative.
+`keep_within` accepts a positive Go duration such as `24h` and retains every
+completed set whose completion time falls inside that sliding window. Its
+selection is unioned with configured GFS buckets, and the newest completed set
+is retained even when it is older than the window. At least one retention
+selector must be configured.
 `prune [--spool-root ROOT] TARGET` evaluates the durable spool and every target
 destination independently. It keeps the newest completed set in each of the
 newest configured UTC-day, ISO-week, and UTC-month buckets; the union of those
@@ -372,8 +408,19 @@ Scheduling is intentionally outside the YAML contract. A Debian installation
 provides `savetoa@.service` and `savetoa@.timer`; configuration management
 creates and enables instances with the desired `OnCalendar` override. A
 successful `savetoa@TARGET.service` triggers `savetoa-prune@TARGET.service`.
-Prune has no independent timer and is a successful no-op when the target has no
-retention policy.
+This existing contract remains suitable for ordinary targets.
+
+Frequent file polling uses `savetoa-intraday@.service`, which deliberately has
+no `OnSuccess` prune trigger. On systemd 255, enable
+`savetoa-intraday@TARGET.timer`; `OnActiveSec=5min` plus
+`OnUnitInactiveSec=5min` starts the next interval only after the previous run
+has finished, so long runs neither overlap nor cause a catch-up run. On a
+systemd version supporting `DeferReactivation`, the optional calendar-aligned
+`savetoa-intraday-calendar@TARGET.timer` provides the equivalent policy with
+`OnCalendar=*:0/5`, `Persistent=false`, and `DeferReactivation=yes`. Never
+enable both intraday timers for one target. Enable the separate hourly
+`savetoa-prune@TARGET.timer` when the target has intraday retention.
+Do not also enable the ordinary `savetoa@TARGET.timer` for that target.
 
 The package also provides disabled `savetoa-status@.service` and
 `savetoa-status@.timer` templates. Configuration management must create
@@ -381,4 +428,4 @@ The package also provides disabled `savetoa-status@.service` and
 `SAVETOA_MAX_AGE=DURATION` before it enables an instance. The hourly timer is a
 default polling cadence, not an alert transport; operators remain responsible
 for connecting failed units to their monitoring system. Package installation
-does not enable either backup or status schedules.
+does not enable backup, prune, or status schedules.

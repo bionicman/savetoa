@@ -65,6 +65,6 @@ func set(id string, day int) localstore.Set {
 	started := time.Date(2026, 9, day, 12, 0, 0, 0, time.UTC)
 	return localstore.Set{
 		Environment: "test", RelativePath: "test/database/2026/09/0" + string(rune('0'+day)) + "/" + id,
-		Manifest: manifest.Manifest{BackupID: id, Target: "database", StartedAt: started},
+		Manifest: manifest.Manifest{BackupID: id, Target: "database", StartedAt: started, CompletedAt: started.Add(time.Minute)},
 	}
 }

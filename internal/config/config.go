@@ -90,6 +90,8 @@ type MariaDBCapture struct {
 	BGSAVE            bool   `yaml:"bgsave,omitempty"`
 	Schedule          bool   `yaml:"schedule,omitempty"`
 	MaxWait           string `yaml:"max_wait,omitempty"`
+	SkipUnchanged     bool   `yaml:"skip_unchanged,omitempty"`
+	SkipIfLocked      bool   `yaml:"skip_if_locked,omitempty"`
 }
 
 type Compression struct {
@@ -114,9 +116,10 @@ type Destination struct {
 }
 
 type Retention struct {
-	KeepDaily   int `yaml:"keep_daily"`
-	KeepWeekly  int `yaml:"keep_weekly"`
-	KeepMonthly int `yaml:"keep_monthly"`
+	KeepDaily   int    `yaml:"keep_daily"`
+	KeepWeekly  int    `yaml:"keep_weekly"`
+	KeepMonthly int    `yaml:"keep_monthly"`
+	KeepWithin  string `yaml:"keep_within,omitempty"`
 }
 
 type Group struct {
@@ -202,6 +205,9 @@ func (config Config) Validate() error {
 }
 
 func (target Target) validate() error {
+	if target.Driver != "tar" && (target.Capture.SkipUnchanged || target.Capture.SkipIfLocked) {
+		return errors.New("target contains tar-only capture options")
+	}
 	if target.Driver != "mariadb-dump" && target.Driver != "postgresql-base" && target.Driver != "postgresql-dump" &&
 		(target.Source.Database != "" || target.Source.RequireStandby != nil) {
 		return errors.New("target contains logical-dump or PostgreSQL-only source fields")
@@ -399,11 +405,17 @@ func (target Target) validateTar() error {
 		target.Source.Replica != (MariaDBReplicaGate{}) {
 		return errors.New("tar target contains fields for another driver")
 	}
-	if target.Capture != (MariaDBCapture{}) {
+	tarCapture := target.Capture
+	tarCapture.SkipUnchanged = false
+	tarCapture.SkipIfLocked = false
+	if tarCapture != (MariaDBCapture{}) {
 		return errors.New("tar target contains capture options")
 	}
 	if len(target.Source.Paths) == 0 || len(target.Source.Paths) > 128 {
 		return errors.New("source.paths must contain 1 to 128 paths for tar")
+	}
+	if target.Capture.SkipUnchanged && len(target.Source.Paths) != 1 {
+		return errors.New("tar capture.skip_unchanged requires exactly one source path")
 	}
 	paths := append([]string(nil), target.Source.Paths...)
 	for index, sourcePath := range paths {
@@ -578,7 +590,13 @@ func (retention Retention) validate() error {
 	if retention.KeepDaily < 0 || retention.KeepWeekly < 0 || retention.KeepMonthly < 0 {
 		return errors.New("retention counts must not be negative")
 	}
-	if retention.KeepDaily == 0 && retention.KeepWeekly == 0 && retention.KeepMonthly == 0 {
+	if retention.KeepWithin != "" {
+		within, err := time.ParseDuration(retention.KeepWithin)
+		if err != nil || within <= 0 {
+			return errors.New("retention.keep_within must be a positive duration")
+		}
+	}
+	if retention.KeepDaily == 0 && retention.KeepWeekly == 0 && retention.KeepMonthly == 0 && retention.KeepWithin == "" {
 		return errors.New("retention must keep at least one completed backup")
 	}
 	return nil

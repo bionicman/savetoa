@@ -1,0 +1,14 @@
+[Unit]
+Description=Schedule frequent SaveToA backup target %i (systemd 255 compatible)
+Documentation=https://github.com/bionicman/savetoa
+
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=0
+AccuracySec=1s
+Persistent=false
+Unit=savetoa-intraday@%i.service
+
+[Install]
+WantedBy=timers.target

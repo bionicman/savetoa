@@ -50,6 +50,25 @@ func TestDifferentTargetsCanLockConcurrently(t *testing.T) {
 	defer second.Release()
 }
 
+func TestTryAcquireReturnsImmediatelyWhenBusy(t *testing.T) {
+	rootPath := t.TempDir()
+	firstManager := newTestManager(t, rootPath)
+	secondManager := newTestManager(t, rootPath)
+	first, err := firstManager.Acquire(context.Background(), "journal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Release()
+	started := time.Now()
+	lock, acquired, err := secondManager.TryAcquire(context.Background(), "journal")
+	if err != nil || acquired || lock != nil {
+		t.Fatalf("TryAcquire() lock=%#v acquired=%t error=%v", lock, acquired, err)
+	}
+	if time.Since(started) > 100*time.Millisecond {
+		t.Fatal("TryAcquire() waited for a busy target")
+	}
+}
+
 func TestAcquireRejectsUnsafeTargetAndSymlink(t *testing.T) {
 	rootPath := t.TempDir()
 	manager := newTestManager(t, rootPath)

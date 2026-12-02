@@ -208,6 +208,33 @@ targets:
         driver: local
         path: /var/backups/savetoa
 
+  example-journal:
+    driver: tar
+
+    source:
+      paths:
+        - /var/lib/example/journal.log
+
+    capture:
+      skip_unchanged: true
+      skip_if_locked: true
+
+    compression:
+      driver: zstd
+      level: 3
+
+    encryption:
+      driver: age
+      recipients_file: /etc/savetoa/recipients.d/example.age
+
+    destinations:
+      local:
+        driver: local
+        path: /var/backups/savetoa
+
+    retention:
+      keep_within: 24h
+
   example-sqlite:
     driver: sqlite3
 

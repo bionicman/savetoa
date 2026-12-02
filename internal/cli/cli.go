@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/bionicman/savetoa/internal/agecrypto"
 	archivepkg "github.com/bionicman/savetoa/internal/archive"
 	"github.com/bionicman/savetoa/internal/buildinfo"
+	"github.com/bionicman/savetoa/internal/capturestate"
 	"github.com/bionicman/savetoa/internal/config"
 	"github.com/bionicman/savetoa/internal/hook"
 	"github.com/bionicman/savetoa/internal/localstore"
@@ -46,6 +48,7 @@ var defaultRunPaths = runPaths{
 	work:  "/var/lib/savetoa/work",
 	spool: "/var/lib/savetoa/spool",
 	locks: "/run/savetoa",
+	state: "/var/lib/savetoa/state",
 }
 
 var (
@@ -90,6 +93,7 @@ type runPaths struct {
 	work  string
 	spool string
 	locks string
+	state string
 }
 
 type mariaDBCapturer interface {
@@ -110,6 +114,7 @@ type redisCapturer interface {
 
 type tarCapturer interface {
 	Capture(context.Context, config.Target, string) (*tardriver.Capture, error)
+	SnapshotSingleFile(context.Context, config.Target, string) (*tardriver.FileSnapshot, error)
 }
 
 type sqlite3Capturer interface {
@@ -806,7 +811,20 @@ func runBackup(configPath string, args []string, stdout, stderr io.Writer) (code
 	case "redis":
 		set, err = executeRedisRun(ctx, configuration.Environment, targetName, target, defaultRunPaths, redisdriver.NewCapturer())
 	case "tar":
-		set, err = executeTarRun(ctx, configuration.Environment, targetName, target, defaultRunPaths, tardriver.NewCapturer())
+		var outcome tarRunOutcome
+		outcome, err = executeTarRun(ctx, configuration.Environment, targetName, target, defaultRunPaths, tardriver.NewCapturer())
+		if err == nil && outcome.Locked {
+			fmt.Fprintf(stdout, "target=%s driver=tar status=skipped reason=target-locked\n", targetName)
+			return 0
+		}
+		if err == nil && outcome.Unchanged {
+			lifecycle.backupID = outcome.BackupID
+			fmt.Fprintf(stdout, "target=%s driver=tar status=unchanged last_backup_id=%s last_backup_at=%s checked_at=%s\n",
+				targetName, outcome.BackupID, outcome.LastBackupAt.UTC().Format(time.RFC3339Nano),
+				outcome.CheckedAt.UTC().Format(time.RFC3339Nano))
+			return 0
+		}
+		set = outcome.Set
 	case "sqlite3":
 		set, err = executeSQLite3Run(ctx, configuration.Environment, targetName, target, defaultRunPaths, sqlite3driver.NewCapturer())
 	case "postgresql-base", "postgresql-dump":
@@ -1246,6 +1264,15 @@ func executeSQLite3Run(
 	return delivered, nil
 }
 
+type tarRunOutcome struct {
+	Set          *localstore.Set
+	BackupID     string
+	CheckedAt    time.Time
+	LastBackupAt time.Time
+	Unchanged    bool
+	Locked       bool
+}
+
 func executeTarRun(
 	ctx context.Context,
 	environment string,
@@ -1253,10 +1280,33 @@ func executeTarRun(
 	target config.Target,
 	paths runPaths,
 	capturer tarCapturer,
-) (*localstore.Set, error) {
+) (tarRunOutcome, error) {
 	if ctx == nil || capturer == nil {
-		return nil, errors.New("context and tar capturer are required")
+		return tarRunOutcome{}, errors.New("context and tar capturer are required")
 	}
+	locks, err := targetlock.New(paths.locks)
+	if err != nil {
+		return tarRunOutcome{}, err
+	}
+	defer locks.Close()
+	var lock *targetlock.Lock
+	if target.Capture.SkipIfLocked {
+		var acquired bool
+		lock, acquired, err = locks.TryAcquire(ctx, targetName)
+		if err != nil {
+			return tarRunOutcome{}, err
+		}
+		if !acquired {
+			return tarRunOutcome{Locked: true}, nil
+		}
+	} else {
+		lock, err = locks.Acquire(ctx, targetName)
+		if err != nil {
+			return tarRunOutcome{}, err
+		}
+	}
+	defer lock.Release()
+
 	type destinationHandle struct {
 		name   string
 		driver string
@@ -1270,17 +1320,17 @@ func executeTarRun(
 		case "local":
 			store, err := localstore.New(destination.Path)
 			if err != nil {
-				return nil, fmt.Errorf("open destination %q: %w", name, err)
+				return tarRunOutcome{}, fmt.Errorf("open destination %q: %w", name, err)
 			}
 			handle.local = store
 		case "s3":
 			store, err := openS3Destination(destination)
 			if err != nil {
-				return nil, fmt.Errorf("open destination %q: %w", name, err)
+				return tarRunOutcome{}, fmt.Errorf("open destination %q: %w", name, err)
 			}
 			handle.s3 = store
 		default:
-			return nil, fmt.Errorf("destination %q: driver %q is not implemented", name, destination.Driver)
+			return tarRunOutcome{}, fmt.Errorf("destination %q: driver %q is not implemented", name, destination.Driver)
 		}
 		destinations = append(destinations, handle)
 	}
@@ -1292,7 +1342,7 @@ func executeTarRun(
 		}
 	}()
 	if len(destinations) == 0 {
-		return nil, errors.New("at least one destination is required")
+		return tarRunOutcome{}, errors.New("at least one destination is required")
 	}
 	slices.SortFunc(destinations, func(left, right destinationHandle) int {
 		return strings.Compare(left.name, right.name)
@@ -1302,37 +1352,74 @@ func executeTarRun(
 	if target.Encryption != nil {
 		file, err := openRegularFile(target.Encryption.RecipientsFile)
 		if err != nil {
-			return nil, fmt.Errorf("open age recipients: %w", err)
+			return tarRunOutcome{}, fmt.Errorf("open age recipients: %w", err)
 		}
 		encryptor, err = agecrypto.ParseRecipients(file)
 		closeErr := file.Close()
 		if err != nil {
-			return nil, err
+			return tarRunOutcome{}, err
 		}
 		if closeErr != nil {
-			return nil, fmt.Errorf("close age recipients: %w", closeErr)
+			return tarRunOutcome{}, fmt.Errorf("close age recipients: %w", closeErr)
 		}
 	}
-	locks, err := targetlock.New(paths.locks)
-	if err != nil {
-		return nil, err
-	}
-	defer locks.Close()
-	lock, err := locks.Acquire(ctx, targetName)
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Release()
-
 	started := time.Now().UTC()
-	capture, err := capturer.Capture(ctx, target, paths.work)
+	var capture *tardriver.Capture
+	var sourceSHA256 string
+	var configurationSHA256 string
+	if target.Capture.SkipUnchanged {
+		snapshot, err := capturer.SnapshotSingleFile(ctx, target, paths.work)
+		if err != nil {
+			return tarRunOutcome{}, err
+		}
+		defer snapshot.Close()
+		sourceSHA256 = snapshot.SHA256()
+		configurationSHA256, err = tarConfigurationSHA256(target, encryptor)
+		if err != nil {
+			return tarRunOutcome{}, err
+		}
+		stateStore, err := capturestate.New(paths.state)
+		if err != nil {
+			return tarRunOutcome{}, err
+		}
+		defer stateStore.Close()
+		state, err := stateStore.Load(targetName)
+		if err != nil {
+			return tarRunOutcome{}, err
+		}
+		checkedAt := time.Now().UTC()
+		if state != nil && state.SourceSHA256 == sourceSHA256 && state.ConfigurationSHA256 == configurationSHA256 {
+			if err := snapshot.Close(); err != nil {
+				return tarRunOutcome{}, err
+			}
+			if checkedAt.Before(state.LastCheckedAt) {
+				checkedAt = state.LastCheckedAt
+			}
+			state.LastCheckedAt = checkedAt
+			if err := stateStore.Save(targetName, *state); err != nil {
+				return tarRunOutcome{}, err
+			}
+			return tarRunOutcome{
+				BackupID: state.BackupID, CheckedAt: checkedAt, LastBackupAt: state.LastBackupAt, Unchanged: true,
+			}, nil
+		}
+		capture, err = snapshot.Archive(ctx)
+		if err == nil {
+			if closeErr := snapshot.Close(); closeErr != nil {
+				_ = capture.Close()
+				err = closeErr
+			}
+		}
+	} else {
+		capture, err = capturer.Capture(ctx, target, paths.work)
+	}
 	if err != nil {
-		return nil, err
+		return tarRunOutcome{}, err
 	}
 	defer capture.Close()
 	backupID, err := newBackupID(started)
 	if err != nil {
-		return nil, err
+		return tarRunOutcome{}, err
 	}
 	filename := "payload.tar"
 	transformations := make([]manifest.Transformation, 0, 2)
@@ -1344,7 +1431,7 @@ func executeTarRun(
 		transformations = append(transformations, manifest.Transformation{Driver: "zstd", Level: &level})
 		compressed, err = archivepkg.ZstdReader(ctx, payload, level)
 		if err != nil {
-			return nil, err
+			return tarRunOutcome{}, err
 		}
 		defer compressed.Close()
 		payload = compressed
@@ -1358,7 +1445,7 @@ func executeTarRun(
 	}
 	staging, err := spool.New(paths.spool)
 	if err != nil {
-		return nil, err
+		return tarRunOutcome{}, err
 	}
 	defer staging.Close()
 	var staged *localstore.Set
@@ -1368,10 +1455,10 @@ func executeTarRun(
 		staged, err = staging.StageEncrypted(ctx, environment, value, payload, encryptor)
 	}
 	if err != nil {
-		return nil, err
+		return tarRunOutcome{}, err
 	}
 	if _, err := staging.Verify(ctx, staged.RelativePath); err != nil {
-		return nil, err
+		return tarRunOutcome{}, err
 	}
 	delivered := staged
 	for _, destination := range destinations {
@@ -1382,13 +1469,54 @@ func executeTarRun(
 			delivered, err = staging.DeliverS3(ctx, staged.RelativePath, destination.s3)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("deliver destination %q: %w; staged backup remains at %s", destination.name, err, staged.RelativePath)
+			return tarRunOutcome{}, fmt.Errorf("deliver destination %q: %w; staged backup remains at %s", destination.name, err, staged.RelativePath)
 		}
 	}
 	if err := capture.Close(); err != nil {
-		return nil, err
+		return tarRunOutcome{}, err
 	}
-	return delivered, nil
+	if target.Capture.SkipUnchanged {
+		stateStore, err := capturestate.New(paths.state)
+		if err != nil {
+			return tarRunOutcome{}, err
+		}
+		defer stateStore.Close()
+		checkedAt := time.Now().UTC()
+		if checkedAt.Before(staged.Manifest.CompletedAt) {
+			checkedAt = staged.Manifest.CompletedAt
+		}
+		state := capturestate.State{
+			SchemaVersion: capturestate.SchemaVersion, SourceSHA256: sourceSHA256,
+			ConfigurationSHA256: configurationSHA256, BackupID: staged.Manifest.BackupID,
+			LastCheckedAt: checkedAt, LastBackupAt: staged.Manifest.CompletedAt,
+		}
+		if err := stateStore.Save(targetName, state); err != nil {
+			return tarRunOutcome{}, err
+		}
+	}
+	return tarRunOutcome{Set: delivered}, nil
+}
+
+func tarConfigurationSHA256(target config.Target, encryptor *agecrypto.Encryptor) (string, error) {
+	type fingerprint struct {
+		SourcePaths           []string                      `json:"source_paths"`
+		Compression           *config.Compression           `json:"compression,omitempty"`
+		Destinations          map[string]config.Destination `json:"destinations"`
+		RecipientFingerprints []string                      `json:"recipient_fingerprints,omitempty"`
+	}
+	value := fingerprint{
+		SourcePaths: append([]string(nil), target.Source.Paths...), Compression: target.Compression,
+		Destinations: target.Destinations,
+	}
+	if encryptor != nil {
+		value.RecipientFingerprints = encryptor.Transformation().RecipientFingerprints
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return "", errors.New("encode content-aware tar configuration")
+	}
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 func executeRedisRun(

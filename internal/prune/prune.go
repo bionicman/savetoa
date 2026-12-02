@@ -58,7 +58,8 @@ func Execute(ctx context.Context, environment, target string, policy config.Rete
 		setsByPath := make(map[string]localstore.Set, len(sets))
 		for index, set := range sets {
 			candidates[index] = retention.Candidate{
-				BackupID: set.Manifest.BackupID, RelativePath: set.RelativePath, StartedAt: set.Manifest.StartedAt,
+				BackupID: set.Manifest.BackupID, RelativePath: set.RelativePath,
+				StartedAt: set.Manifest.StartedAt, CompletedAt: set.Manifest.CompletedAt,
 			}
 			setsByPath[set.RelativePath] = set
 		}
