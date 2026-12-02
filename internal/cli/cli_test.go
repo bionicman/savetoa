@@ -1004,6 +1004,13 @@ func TestExecuteTarRunSkipsOnlyLastSuccessfullyDeliveredContent(t *testing.T) {
 	if err != nil || changedConfig.Set == nil || changedConfig.Unchanged {
 		t.Fatalf("destination-change outcome=%#v error=%v", changedConfig, err)
 	}
+	envChanged, err := executeTarRun(context.Background(), "other", "journal", target, paths, tardriver.NewCapturerWithRunner(cliTarRunner{}))
+	if err != nil || envChanged.Set == nil || envChanged.Unchanged {
+		t.Fatalf("environment-change outcome=%#v error=%v", envChanged, err)
+	}
+	if sets := listCompletedSets(t, destination, "other", "journal"); len(sets) != 1 {
+		t.Fatalf("changed environment published sets=%d want=1", len(sets))
+	}
 }
 
 func TestExecuteTarRunDoesNotAdvanceStateAfterDeliveryFailure(t *testing.T) {
@@ -1093,11 +1100,11 @@ func TestTarConfigurationFingerprintChangesWithRecipient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fingerprintA, err := tarConfigurationSHA256(target, encryptorA)
+	fingerprintA, err := tarConfigurationSHA256("test", target, encryptorA)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fingerprintB, err := tarConfigurationSHA256(target, encryptorB)
+	fingerprintB, err := tarConfigurationSHA256("test", target, encryptorB)
 	if err != nil {
 		t.Fatal(err)
 	}

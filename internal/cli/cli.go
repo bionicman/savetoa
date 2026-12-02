@@ -1374,7 +1374,7 @@ func executeTarRun(
 		}
 		defer snapshot.Close()
 		sourceSHA256 = snapshot.SHA256()
-		configurationSHA256, err = tarConfigurationSHA256(target, encryptor)
+		configurationSHA256, err = tarConfigurationSHA256(environment, target, encryptor)
 		if err != nil {
 			return tarRunOutcome{}, err
 		}
@@ -1497,14 +1497,16 @@ func executeTarRun(
 	return tarRunOutcome{Set: delivered}, nil
 }
 
-func tarConfigurationSHA256(target config.Target, encryptor *agecrypto.Encryptor) (string, error) {
+func tarConfigurationSHA256(environment string, target config.Target, encryptor *agecrypto.Encryptor) (string, error) {
 	type fingerprint struct {
+		Environment           string                        `json:"environment"`
 		SourcePaths           []string                      `json:"source_paths"`
 		Compression           *config.Compression           `json:"compression,omitempty"`
 		Destinations          map[string]config.Destination `json:"destinations"`
 		RecipientFingerprints []string                      `json:"recipient_fingerprints,omitempty"`
 	}
 	value := fingerprint{
+		Environment: environment,
 		SourcePaths: append([]string(nil), target.Source.Paths...), Compression: target.Compression,
 		Destinations: target.Destinations,
 	}

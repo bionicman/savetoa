@@ -328,8 +328,8 @@ bytes create a set even when `mtime` is preserved; `mtime` changes alone do
 not. Missing, unreadable, symlinked, non-regular, or concurrently unstable
 sources fail the run. The state records separate last-check and last-backup
 times below `/var/lib/savetoa/state` and advances atomically only after every
-destination acknowledges the set. Destination configuration or `age`
-recipient rotation changes the comparison scope and forces a new set.
+destination acknowledges the set. Changes to the environment, destination
+configuration, or `age` recipients force a new set.
 `skip_if_locked` makes a competing run a successful immediate skip instead of
 waiting for the target lock. Both options are rejected by other drivers, and
 `skip_unchanged` is rejected for multi-path tar targets.
