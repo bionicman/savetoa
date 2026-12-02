@@ -42,5 +42,6 @@ COPY cmd/ ./cmd/
 COPY docs/manifest-v1.example.json ./docs/manifest-v1.example.json
 COPY internal/ ./internal/
 COPY packaging/config.example.yml ./packaging/config.example.yml
+COPY packaging/systemd/ ./packaging/systemd/
 
 CMD ["make", "check"]

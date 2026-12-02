@@ -9,3 +9,5 @@
 !internal/**
 !packaging/
 !packaging/config.example.yml
+!packaging/systemd/
+!packaging/systemd/**
