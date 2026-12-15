@@ -1,3 +1,11 @@
+savetoa (0.1.0-25) unstable; urgency=medium
+
+  * Accept a fresh Redis RDB when BGSAVE writes the file in an earlier
+    second than Redis records completion. Require a new file from the
+    request window.
+
+ -- Vadim Rybalko <vadim@bionicman.name>  Tue, 15 Dec 2026 12:19:05 +0000
+
 savetoa (0.1.0-24) unstable; urgency=medium
 
   * Add opt-in content-aware polling for single-file tar backups.
