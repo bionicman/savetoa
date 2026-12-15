@@ -103,8 +103,11 @@ it created on failure and stops the disposable server before reporting success.
 Redis passwords are read from a mode-0600 file and exposed to `redis-cli` only
 through a scrubbed `REDISCLI_AUTH` environment. Capture refuses a writable,
 promotable, syncing, stale, or wrong-upstream replica. The configured RDB path
-must match Redis itself; symlinks, empty files, stale mtimes, and an inode
-replacement during copy are rejected.
+must match Redis itself. Capture rejects symlinks, empty files, a modification
+time before the BGSAVE request second, an unchanged inode from before the
+request, and inode replacement during copy. Redis records `LASTSAVE` after
+the new file is written, so completion can fall in a later second than the
+file's modification time.
 
 Redis restore accepts no endpoint and starts only a loopback disposable server
 inside a new explicit directory. AOF and automatic saves are disabled, the

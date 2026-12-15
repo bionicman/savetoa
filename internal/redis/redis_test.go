@@ -17,6 +17,7 @@ type fakeClient struct {
 	states []State
 	index  int
 	called bool
+	onSave func() error
 }
 
 func (client *fakeClient) Inspect(_ context.Context, _ config.Target, credentials Credentials) (*State, error) {
@@ -38,6 +39,9 @@ func (client *fakeClient) BGSAVE(_ context.Context, _ config.Target, credentials
 		return errors.New("wrong credentials")
 	}
 	client.called = true
+	if client.onSave != nil {
+		return client.onSave()
+	}
 	return nil
 }
 
@@ -65,14 +69,26 @@ func TestEvaluateStateRequiresSafeReplica(t *testing.T) {
 func TestCaptureCreatesFreshRDBAndCleansUp(t *testing.T) {
 	target := redisTarget(t)
 	baseline := time.Now().Add(-2 * time.Second).Unix()
-	if err := os.WriteFile(target.Source.RDBFile, []byte("REDIS0012 fresh snapshot"), 0o600); err != nil {
+	if err := os.WriteFile(target.Source.RDBFile, []byte("REDIS0012 previous snapshot"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	state := healthyState(target)
 	state.LastSave = baseline
-	completed := state
-	completed.LastSave = baseline + 1
-	client := &fakeClient{states: []State{state, completed, completed}}
+	client := &fakeClient{states: []State{state, state, state}}
+	client.onSave = func() error {
+		// Redis writes the child process's snapshot before reporting completion.
+		written := time.Now()
+		client.states[1].LastSave = written.Unix() + 1
+		client.states[2].LastSave = client.states[1].LastSave
+		replacement := filepath.Join(filepath.Dir(target.Source.RDBFile), "temp.rdb")
+		if err := os.WriteFile(replacement, []byte("REDIS0012 fresh snapshot"), 0o600); err != nil {
+			return err
+		}
+		if err := os.Chtimes(replacement, written, written); err != nil {
+			return err
+		}
+		return os.Rename(replacement, target.Source.RDBFile)
+	}
 	doctor := NewDoctorWithDependencies(client, fakeVersion{})
 	capturer := NewCapturerWithDependencies(doctor, client)
 	capture, err := capturer.Capture(context.Background(), target, t.TempDir())
@@ -91,6 +107,25 @@ func TestCaptureCreatesFreshRDBAndCleansUp(t *testing.T) {
 	}
 	if _, err := os.Stat(directory); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("capture directory survived cleanup: %v", err)
+	}
+}
+
+func TestCaptureRejectsUnchangedRDBDespiteNewLastSave(t *testing.T) {
+	target := redisTarget(t)
+	if err := os.WriteFile(target.Source.RDBFile, []byte("REDIS0012 previous snapshot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := healthyState(target)
+	client := &fakeClient{states: []State{state, state}}
+	client.onSave = func() error {
+		now := time.Now()
+		client.states[1].LastSave = now.Unix()
+		return os.Chtimes(target.Source.RDBFile, now, now)
+	}
+	doctor := NewDoctorWithDependencies(client, fakeVersion{})
+	capturer := NewCapturerWithDependencies(doctor, client)
+	if _, err := capturer.Capture(context.Background(), target, t.TempDir()); err == nil {
+		t.Fatal("an unchanged RDB was accepted after BGSAVE")
 	}
 }
 
@@ -138,14 +173,14 @@ func TestCopyRDBRejectsStaleAndSymlinkSources(t *testing.T) {
 	if err := os.WriteFile(source, []byte("REDIS0012 stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyRDB(source, filepath.Join(directory, "captured.rdb"), time.Now().Add(time.Hour).Unix()); err == nil {
+	if err := copyRDB(source, filepath.Join(directory, "captured.rdb"), nil, time.Now().Add(time.Hour).Unix()); err == nil {
 		t.Fatal("stale RDB source was accepted")
 	}
 	link := filepath.Join(directory, "link.rdb")
 	if err := os.Symlink(source, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyRDB(link, filepath.Join(directory, "linked.rdb"), 1); err == nil {
+	if err := copyRDB(link, filepath.Join(directory, "linked.rdb"), nil, 1); err == nil {
 		t.Fatal("symlink RDB source was accepted")
 	}
 }

@@ -601,8 +601,11 @@ func (client *cliRedisClient) Inspect(_ context.Context, _ config.Target, _ redi
 	return &result, nil
 }
 
-func (client *cliRedisClient) BGSAVE(_ context.Context, _ config.Target, _ redisdriver.Credentials) error {
-	client.state.LastSave++
+func (client *cliRedisClient) BGSAVE(_ context.Context, target config.Target, _ redisdriver.Credentials) error {
+	if err := os.WriteFile(target.Source.RDBFile, []byte("REDIS0012 pipeline snapshot"), 0o600); err != nil {
+		return err
+	}
+	client.state.LastSave = time.Now().Unix()
 	return nil
 }
 
@@ -619,9 +622,6 @@ func TestExecuteRedisRunStagesDeliversAndMaterializesRDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	rdb := filepath.Join(root, "dump.rdb")
-	if err := os.WriteFile(rdb, []byte("REDIS0012 pipeline snapshot"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	target := config.Target{
 		Driver: "redis", Credentials: config.FileReference{File: credentials},
 		Source: config.MariaDBSource{

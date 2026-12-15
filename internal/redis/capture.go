@@ -61,6 +61,12 @@ func (capturer *Capturer) Capture(ctx context.Context, target config.Target, wor
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+	source := target.Source.RDBFile
+	previous, err := os.Lstat(source)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("inspect previous Redis RDB source")
+	}
+	requestedAt := time.Now().Unix()
 	if err := capturer.client.BGSAVE(captureContext, target, credentials); err != nil {
 		return nil, errors.New("request Redis BGSAVE")
 	}
@@ -99,7 +105,8 @@ func (capturer *Capturer) Capture(ctx context.Context, target config.Target, wor
 	if err := os.Chmod(directory, 0o700); err != nil {
 		return nil, errors.New("protect Redis work directory")
 	}
-	if err := copyRDB(target.Source.RDBFile, filepath.Join(directory, "dump.rdb"), completed.LastSave); err != nil {
+	// The RDB is written before Redis records completion, potentially in an earlier second.
+	if err := copyRDB(source, filepath.Join(directory, "dump.rdb"), previous, requestedAt); err != nil {
 		return nil, err
 	}
 	report, err := capturer.doctor.Check(ctx, target)
@@ -113,7 +120,7 @@ func (capturer *Capturer) Capture(ctx context.Context, target config.Target, wor
 	return &Capture{directory: directory, workRoot: workRoot, Report: *report}, nil
 }
 
-func copyRDB(source, destination string, minimumLastSave int64) error {
+func copyRDB(source, destination string, previous os.FileInfo, requestedAt int64) error {
 	before, err := os.Lstat(source)
 	if err != nil || before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() || before.Size() <= 0 {
 		return errors.New("Redis RDB source must be a non-empty regular file")
@@ -124,8 +131,11 @@ func copyRDB(source, destination string, minimumLastSave int64) error {
 	}
 	defer input.Close()
 	opened, err := input.Stat()
-	if err != nil || !os.SameFile(before, opened) || opened.ModTime().Unix() < minimumLastSave {
+	if err != nil || !os.SameFile(before, opened) || opened.ModTime().Unix() < requestedAt {
 		return errors.New("Redis RDB source does not match the completed BGSAVE")
+	}
+	if previous != nil && os.SameFile(previous, opened) {
+		return errors.New("Redis BGSAVE did not replace the previous RDB source")
 	}
 	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
