@@ -45,9 +45,10 @@ Production policy may require client-side encryption for both local and S3
 destinations. S3 server-side encryption is an independent defense and is not a
 replacement for client-side encryption.
 
-The S3 endpoint URL controls transport. Client-side encryption protects the
-backup payload. HTTPS or a protected network link can also protect requests
-and metadata in transit.
+The S3 endpoint URL controls transport. With plain HTTP, object keys, request
+headers (including temporary session tokens when configured), manifests, and
+completion markers travel in cleartext. When enabled, client-side `age`
+encryption protects the backup payload. Use HTTPS on untrusted networks.
 
 ## Execution identity
 

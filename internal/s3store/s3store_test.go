@@ -49,10 +49,23 @@ func TestDeliverPublishesCompletionMarkerLastAndRetriesIdempotently(t *testing.T
 	}
 }
 
-func TestSDKDeliveryUsesTLSPathStyleSigningAndConditionalWrites(t *testing.T) {
+func TestSDKDeliveryUsesPathStyleSigningAndConditionalWrites(t *testing.T) {
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			testSDKDelivery(t, scheme)
+		})
+	}
+}
+
+func testSDKDelivery(t *testing.T, scheme string) {
+	t.Helper()
+	const host = "s3.test.invalid"
 	objects := make(map[string][]byte)
 	var requests []string
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Scheme != scheme || request.URL.Host != host {
+			t.Errorf("request origin = %s://%s, want %s://%s", request.URL.Scheme, request.URL.Host, scheme, host)
+		}
 		if !strings.HasPrefix(request.URL.Path, "/backups/archive/") {
 			t.Errorf("request path = %q", request.URL.Path)
 		}
@@ -75,6 +88,12 @@ func TestSDKDeliveryUsesTLSPathStyleSigningAndConditionalWrites(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
+			if scheme == "http" {
+				digest := sha256.Sum256(data)
+				if got, want := request.Header.Get("X-Amz-Content-Sha256"), hex.EncodeToString(digest[:]); got != want {
+					t.Errorf("HTTP PUT payload hash = %q, want %q", got, want)
+				}
+			}
 			objects[request.URL.Path] = data
 		case http.MethodGet:
 			data, exists := objects[request.URL.Path]
@@ -94,7 +113,7 @@ func TestSDKDeliveryUsesTLSPathStyleSigningAndConditionalWrites(t *testing.T) {
 		}, nil
 	})}
 	store, err := New(Options{
-		Endpoint: "https://s3.test.invalid", Region: "test-region-1", Bucket: "backups", Prefix: "archive",
+		Endpoint: scheme + "://" + host, Region: "test-region-1", Bucket: "backups", Prefix: "archive",
 		Credentials: Credentials{AccessKeyID: "test-access", SecretAccessKey: "test-secret"},
 		HTTPClient:  client,
 	})
