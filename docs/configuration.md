@@ -349,6 +349,10 @@ secret_access_key: replace-through-secret-management
 # session_token: optional-temporary-session-token
 ```
 
+HTTP is allowed by default for `localhost` and loopback IP addresses. HTTP
+to any other host uses no TLS and requires `allow_insecure_http: true` in
+that S3 destination. The setting defaults to `false`.
+
 Delivery uses path-style requests and requests conditional object creation. It
 holds the target lock, reads before every write, and publishes the payload,
 exact manifest, and completion marker in that order. Every successful write is

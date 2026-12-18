@@ -83,8 +83,8 @@ migration is a separate workflow, not a capture driver or destination. See
 [Garage metadata and store migration](garage-and-store-migration.md) for the
 design boundary. Initial destination drivers are `local` and `s3`.
 
-S3 endpoints accept HTTP and HTTPS origins. The deployment selects the
-transport through the endpoint URL.
+S3 endpoints accept HTTPS and loopback HTTP origins by default. Remote HTTP
+requires `allow_insecure_http: true` in the destination configuration.
 
 Driver configuration is namespaced below its target. Unknown fields must be
 rejected so a misspelled safety option cannot silently fall back to a default.

@@ -53,7 +53,8 @@ Semantic Versioning after its first stable release.
 ### Changed
 
 - Set Go 1.27.1 as the project toolchain and update Go modules and CI actions.
-- Accept HTTP S3 endpoints on any host as well as HTTPS endpoints.
+- Allow HTTP S3 endpoints on non-loopback hosts with an explicit destination
+  opt-in (`allow_insecure_http: true`).
 
 ### Fixed
 

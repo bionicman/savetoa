@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	objectpath "path"
 	"path/filepath"
@@ -109,6 +110,7 @@ type Destination struct {
 	Credentials            *FileReference `yaml:"credentials,omitempty"`
 	MaintenanceCredentials *FileReference `yaml:"maintenance_credentials,omitempty"`
 	Endpoint               string         `yaml:"endpoint,omitempty"`
+	AllowInsecureHTTP      bool           `yaml:"allow_insecure_http,omitempty"`
 	Region                 string         `yaml:"region,omitempty"`
 	Bucket                 string         `yaml:"bucket,omitempty"`
 	Prefix                 string         `yaml:"prefix,omitempty"`
@@ -530,7 +532,8 @@ func (destination Destination) validate() error {
 		if err := validateAbsolutePath("path", destination.Path, true); err != nil {
 			return err
 		}
-		if destination.Credentials != nil || destination.MaintenanceCredentials != nil || destination.Endpoint != "" || destination.Region != "" || destination.Bucket != "" || destination.Prefix != "" {
+		if destination.Credentials != nil || destination.MaintenanceCredentials != nil || destination.Endpoint != "" ||
+			destination.AllowInsecureHTTP || destination.Region != "" || destination.Bucket != "" || destination.Prefix != "" {
 			return errors.New("local destination contains S3-only fields")
 		}
 	case "s3":
@@ -554,6 +557,12 @@ func (destination Destination) validate() error {
 		endpoint, err := url.Parse(destination.Endpoint)
 		if err != nil || !validS3Endpoint(endpoint) {
 			return errors.New("endpoint must be an HTTP or HTTPS origin without credentials, path, query, or fragment")
+		}
+		if endpoint.Scheme == "http" && !destination.AllowInsecureHTTP {
+			host := endpoint.Hostname()
+			if !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
+				return errors.New("HTTP to a non-loopback host uses no TLS and requires allow_insecure_http: true")
+			}
 		}
 		if !regionPattern.MatchString(destination.Region) {
 			return errors.New("region must be a lowercase S3 signing region")

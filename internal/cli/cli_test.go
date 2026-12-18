@@ -44,6 +44,9 @@ func TestHelpIsSuccessful(t *testing.T) {
 	if !strings.Contains(stdout.String(), "run TARGET") {
 		t.Fatalf("help does not describe target execution: %q", stdout.String())
 	}
+	if !strings.Contains(stdout.String(), "HTTP to a non-loopback host uses no TLS and requires\nallow_insecure_http: true") {
+		t.Fatalf("help does not explain the S3 HTTP opt-in: %q", stdout.String())
+	}
 }
 
 func TestDoctorRejectsUnknownTargetBeforeExecution(t *testing.T) {

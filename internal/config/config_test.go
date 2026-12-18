@@ -517,19 +517,39 @@ func TestParseFailsClosed(t *testing.T) {
 	}
 }
 
-func TestParseAllowsHTTPAndHTTPSOriginsForS3(t *testing.T) {
+func TestParseAllowsHTTPSAndLoopbackHTTPForS3ByDefault(t *testing.T) {
 	for _, endpoint := range []string{
 		"https://s3.example.invalid",
 		"http://localhost:3900",
 		"http://127.0.0.1:3900",
 		"http://[::1]:3900",
+	} {
+		t.Run(endpoint, func(t *testing.T) {
+			data := strings.Replace(validConfig, "https://s3.example.invalid", endpoint, 1)
+			if _, err := Parse([]byte(data)); err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestParseRequiresOptInForRemoteS3HTTP(t *testing.T) {
+	for _, endpoint := range []string{
 		"http://s3.example.invalid:3900",
 		"http://192.0.2.10:3900",
 		"http://[2001:db8::10]:3900",
 	} {
 		t.Run(endpoint, func(t *testing.T) {
 			data := strings.Replace(validConfig, "https://s3.example.invalid", endpoint, 1)
-			if _, err := Parse([]byte(data)); err != nil {
+			dataWithOptOut := strings.Replace(data, "endpoint: "+endpoint, "endpoint: "+endpoint+"\n        allow_insecure_http: false", 1)
+			for _, config := range []string{data, dataWithOptOut} {
+				_, err := Parse([]byte(config))
+				if err == nil || !strings.Contains(err.Error(), "HTTP to a non-loopback host uses no TLS and requires allow_insecure_http: true") {
+					t.Fatalf("Parse() error = %v, want remote HTTP opt-in error", err)
+				}
+			}
+			dataWithOptIn := strings.Replace(data, "endpoint: "+endpoint, "endpoint: "+endpoint+"\n        allow_insecure_http: true", 1)
+			if _, err := Parse([]byte(dataWithOptIn)); err != nil {
 				t.Fatalf("Parse() error = %v", err)
 			}
 		})
@@ -546,7 +566,7 @@ func TestParseRejectsInvalidS3Origins(t *testing.T) {
 		"http://s3.example.invalid#fragment",
 	} {
 		t.Run(endpoint, func(t *testing.T) {
-			data := strings.Replace(validConfig, "https://s3.example.invalid", endpoint, 1)
+			data := strings.Replace(validConfig, "https://s3.example.invalid", endpoint+"\n        allow_insecure_http: true", 1)
 			_, err := Parse([]byte(data))
 			if err == nil || !strings.Contains(err.Error(), "endpoint must be an HTTP or HTTPS origin") {
 				t.Fatalf("Parse() error = %v, want invalid S3 origin rejection", err)
