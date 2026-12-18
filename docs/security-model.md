@@ -45,6 +45,10 @@ Production policy may require client-side encryption for both local and S3
 destinations. S3 server-side encryption is an independent defense and is not a
 replacement for client-side encryption.
 
+The S3 endpoint URL controls transport. Client-side encryption protects the
+backup payload. HTTPS or a protected network link can also protect requests
+and metadata in transit.
+
 ## Execution identity
 
 The Debian package creates unprivileged `savetoa` and `savetoa-maintenance`
