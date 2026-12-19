@@ -336,8 +336,8 @@ waiting for the target lock. Both options are rejected by other drivers, and
 
 Config v1 currently accepts `zstd` compression and `age` recipient-file
 encryption. Local destinations require a clean absolute path other than `/`.
-S3 destinations require a separate credential-file reference, an HTTPS origin
-or an HTTP origin on a loopback host, without URL credentials or a path, an
+S3 destinations require a separate credential-file reference, an HTTP or HTTPS
+origin without URL credentials, a path beyond `/`, a query, or a fragment, an
 explicit lowercase signing region, a
 DNS-compatible bucket, and an optional clean relative object-key prefix. The
 regular, non-symlink credentials file must have mode `0600` and this strict
@@ -348,6 +348,10 @@ access_key_id: replace-through-secret-management
 secret_access_key: replace-through-secret-management
 # session_token: optional-temporary-session-token
 ```
+
+HTTP is allowed by default for `localhost` and loopback IP addresses. HTTP
+to any other host uses no TLS and requires `allow_insecure_http: true` in
+that S3 destination. The setting defaults to `false`.
 
 Delivery uses path-style requests and requests conditional object creation. It
 holds the target lock, reads before every write, and publishes the payload,

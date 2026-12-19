@@ -45,6 +45,12 @@ Production policy may require client-side encryption for both local and S3
 destinations. S3 server-side encryption is an independent defense and is not a
 replacement for client-side encryption.
 
+An S3 destination requires `allow_insecure_http: true` to use HTTP with a
+non-loopback host. With plain HTTP, object keys, request
+headers (including temporary session tokens when configured), manifests, and
+completion markers travel in cleartext. When enabled, client-side `age`
+encryption protects the backup payload. Use HTTPS on untrusted networks.
+
 ## Execution identity
 
 The Debian package creates unprivileged `savetoa` and `savetoa-maintenance`

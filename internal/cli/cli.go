@@ -2147,5 +2147,8 @@ func writeUsage(output io.Writer) {
 	fmt.Fprintln(output, "  doctor TARGET       validate a target without capturing data")
 	fmt.Fprintln(output, "  version             print build information")
 	fmt.Fprintln(output)
+	fmt.Fprintln(output, "S3 configuration: HTTP to a non-loopback host uses no TLS and requires")
+	fmt.Fprintln(output, "allow_insecure_http: true in that destination.")
+	fmt.Fprintln(output)
 	fmt.Fprintln(output, "MariaDB, MongoDB, Redis, SQLite, PostgreSQL, and tar run, S3 delivery, status, retention, restore, and doctor are implemented; other operations fail closed.")
 }

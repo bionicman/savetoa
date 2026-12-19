@@ -494,10 +494,6 @@ func TestParseFailsClosed(t *testing.T) {
 			data: strings.Replace(validConfig, "path: /var/backups/savetoa", "path: /var/backups/savetoa\n        bucket: misplaced", 1),
 			want: "local destination contains S3-only fields",
 		},
-		"insecure remote endpoint": {
-			data: strings.Replace(validConfig, "https://s3.example.invalid", "http://s3.example.invalid", 1),
-			want: "endpoint must be an HTTPS origin",
-		},
 		"unknown group target": {
 			data: strings.Replace(validConfig, "- example-mariadb", "- missing-target", 1),
 			want: "references unknown target",
@@ -521,8 +517,9 @@ func TestParseFailsClosed(t *testing.T) {
 	}
 }
 
-func TestParseAllowsLoopbackHTTPForS3(t *testing.T) {
+func TestParseAllowsHTTPSAndLoopbackHTTPForS3ByDefault(t *testing.T) {
 	for _, endpoint := range []string{
+		"https://s3.example.invalid",
 		"http://localhost:3900",
 		"http://127.0.0.1:3900",
 		"http://[::1]:3900",
@@ -536,18 +533,43 @@ func TestParseAllowsLoopbackHTTPForS3(t *testing.T) {
 	}
 }
 
-func TestParseRejectsNonLoopbackHTTPForS3(t *testing.T) {
+func TestParseRequiresOptInForRemoteS3HTTP(t *testing.T) {
 	for _, endpoint := range []string{
-		"http://localhost.example:3900",
-		"http://127.0.0.2.example:3900",
-		"http://0.0.0.0:3900",
-		"http://[::]:3900",
+		"http://s3.example.invalid:3900",
+		"http://192.0.2.10:3900",
+		"http://[2001:db8::10]:3900",
 	} {
 		t.Run(endpoint, func(t *testing.T) {
 			data := strings.Replace(validConfig, "https://s3.example.invalid", endpoint, 1)
+			dataWithOptOut := strings.Replace(data, "endpoint: "+endpoint, "endpoint: "+endpoint+"\n        allow_insecure_http: false", 1)
+			for _, config := range []string{data, dataWithOptOut} {
+				_, err := Parse([]byte(config))
+				if err == nil || !strings.Contains(err.Error(), "HTTP to a non-loopback host uses no TLS and requires allow_insecure_http: true") {
+					t.Fatalf("Parse() error = %v, want remote HTTP opt-in error", err)
+				}
+			}
+			dataWithOptIn := strings.Replace(data, "endpoint: "+endpoint, "endpoint: "+endpoint+"\n        allow_insecure_http: true", 1)
+			if _, err := Parse([]byte(dataWithOptIn)); err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestParseRejectsInvalidS3Origins(t *testing.T) {
+	for _, endpoint := range []string{
+		"ftp://s3.example.invalid",
+		"http:///s3",
+		"http://user:password@s3.example.invalid",
+		"http://s3.example.invalid/bucket",
+		"http://s3.example.invalid?query=value",
+		"http://s3.example.invalid#fragment",
+	} {
+		t.Run(endpoint, func(t *testing.T) {
+			data := strings.Replace(validConfig, "https://s3.example.invalid", endpoint+"\n        allow_insecure_http: true", 1)
 			_, err := Parse([]byte(data))
-			if err == nil || !strings.Contains(err.Error(), "endpoint must be an HTTPS origin") {
-				t.Fatalf("Parse() error = %v, want loopback HTTP rejection", err)
+			if err == nil || !strings.Contains(err.Error(), "endpoint must be an HTTP or HTTPS origin") {
+				t.Fatalf("Parse() error = %v, want invalid S3 origin rejection", err)
 			}
 		})
 	}
