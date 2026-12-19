@@ -1085,6 +1085,43 @@ func TestExecuteTarRunCanSkipBusyTargetImmediately(t *testing.T) {
 	}
 }
 
+func TestTarConfigurationFingerprintIgnoresS3HTTPOptIn(t *testing.T) {
+	target := contentAwareTarTarget("/data/source", "/backups/local")
+	// Fingerprints recorded before the S3 HTTP opt-in was added.
+	const localFingerprint = "676449c9b145f6070cbb4b1ece5fddf084fbe34afbe287729bae030570ff6439"
+	const s3Fingerprint = "55194a4bd7ae3d6b55d36cf7dcb629784445b81881de847b38f82d9cf099eb6c"
+
+	fingerprint, err := tarConfigurationSHA256("production", target, nil)
+	if err != nil || fingerprint != localFingerprint {
+		t.Errorf("local fingerprint = %q, error = %v, want %q", fingerprint, err, localFingerprint)
+	}
+
+	destination := config.Destination{
+		Driver: "s3", Endpoint: "https://s3.example.invalid",
+		Credentials: &config.FileReference{File: "/etc/savetoa/s3.yml"},
+		Region:      "test-region-1", Bucket: "backups", Prefix: "archive",
+	}
+	target.Destinations = map[string]config.Destination{"s3": destination}
+	fingerprint, err = tarConfigurationSHA256("production", target, nil)
+	if err != nil || fingerprint != s3Fingerprint {
+		t.Errorf("S3 fingerprint = %q, error = %v, want %q", fingerprint, err, s3Fingerprint)
+	}
+
+	destination.AllowInsecureHTTP = true
+	target.Destinations["s3"] = destination
+	fingerprint, err = tarConfigurationSHA256("production", target, nil)
+	if err != nil || fingerprint != s3Fingerprint {
+		t.Errorf("S3 fingerprint with HTTP opt-in = %q, error = %v, want %q", fingerprint, err, s3Fingerprint)
+	}
+
+	destination.Endpoint = "http://s3.example.invalid"
+	target.Destinations["s3"] = destination
+	fingerprint, err = tarConfigurationSHA256("production", target, nil)
+	if err != nil || fingerprint == s3Fingerprint {
+		t.Errorf("S3 fingerprint after changing endpoint = %q, error = %v, want a different fingerprint", fingerprint, err)
+	}
+}
+
 func TestTarConfigurationFingerprintChangesWithRecipient(t *testing.T) {
 	target := contentAwareTarTarget("/var/lib/example/journal.log", "/var/backups/example")
 	identityA, err := age.GenerateX25519Identity()

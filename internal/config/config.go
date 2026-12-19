@@ -110,7 +110,7 @@ type Destination struct {
 	Credentials            *FileReference `yaml:"credentials,omitempty"`
 	MaintenanceCredentials *FileReference `yaml:"maintenance_credentials,omitempty"`
 	Endpoint               string         `yaml:"endpoint,omitempty"`
-	AllowInsecureHTTP      bool           `yaml:"allow_insecure_http,omitempty"`
+	AllowInsecureHTTP      bool           `yaml:"allow_insecure_http,omitempty" json:"-"`
 	Region                 string         `yaml:"region,omitempty"`
 	Bucket                 string         `yaml:"bucket,omitempty"`
 	Prefix                 string         `yaml:"prefix,omitempty"`
